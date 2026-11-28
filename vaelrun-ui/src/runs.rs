@@ -294,7 +294,14 @@ impl RunSession {
     #[must_use]
     pub fn cell_is_green(&self, id: i64, x: u16, y: u32) -> bool {
         self.terminal(id)
-            .is_some_and(|terminal| is_green(terminal, x, y))
+            .is_some_and(|terminal| is_palette(terminal, x, y, PaletteIndex::GREEN))
+    }
+
+    /// True when that cell's explicit foreground is red.
+    #[must_use]
+    pub fn cell_is_red(&self, id: i64, x: u16, y: u32) -> bool {
+        self.terminal(id)
+            .is_some_and(|terminal| is_palette(terminal, x, y, PaletteIndex::RED))
     }
 
     /// Running and retained finished runs, newest first.
@@ -522,7 +529,7 @@ fn read_cell_with(terminal: &Vt, palette: Option<&Palette>, x: u16, y: u32) -> S
     ScreenCell { text, color }
 }
 
-fn is_green(terminal: &Vt, x: u16, y: u32) -> bool {
+fn is_palette(terminal: &Vt, x: u16, y: u32, expected: PaletteIndex) -> bool {
     let Ok(grid) = terminal.grid_ref(Point::Viewport(PointCoordinate { x, y })) else {
         return false;
     };
@@ -530,11 +537,11 @@ fn is_green(terminal: &Vt, x: u16, y: u32) -> bool {
         return false;
     };
     match style.fg_color {
-        StyleColor::Palette(index) => index == PaletteIndex::GREEN,
+        StyleColor::Palette(index) => index == expected,
         StyleColor::Rgb(rgb) => terminal
             .color_palette()
             .ok()
-            .is_some_and(|palette| palette.get(PaletteIndex::GREEN) == rgb),
+            .is_some_and(|palette| palette.get(expected) == rgb),
         StyleColor::None => false,
     }
 }
