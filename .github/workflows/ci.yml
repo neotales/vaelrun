@@ -92,6 +92,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev
 
+      - name: Zig
+        run: |
+          set -euo pipefail
+          ver=0.15.2
+          sha=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
+          url="https://ziglang.org/download/${ver}/zig-x86_64-linux-${ver}.tar.xz"
+          curl -fsSL --retry 5 -o /tmp/zig.tar.xz "$url"
+          echo "${sha}  /tmp/zig.tar.xz" | sha256sum -c -
+          sudo mkdir -p /opt
+          sudo tar -C /opt -xf /tmp/zig.tar.xz
+          sudo ln -sfn "/opt/zig-x86_64-linux-${ver}/zig" /usr/local/bin/zig
+          zig version
+
       - name: Test
         run: cargo test -p vaelrun-ui --locked
 

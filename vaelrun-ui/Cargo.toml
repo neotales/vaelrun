@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 vaelrun-core = { path = "../vaelrun-core" }
+libghostty-vt = "=0.2.2"
 rune = { git = "https://github.com/anomalyco/rune", rev = "dd15d6a7f5dc6627bee869578098ada65182ec43" }
 
 [dev-dependencies]

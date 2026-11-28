@@ -14,6 +14,7 @@ mod dotenv;
 mod error;
 mod resolve;
 mod run;
+pub mod runs;
 mod script;
 mod shebang;
 pub mod task;
@@ -24,6 +25,7 @@ pub use api::{
     load_config, open,
 };
 pub use error::Error;
+pub use runs::{RunRecord, RunStore, RunSummary, runs_db_path};
 pub use task::{
     LaunchRequest, Move, Scope, Task, TaskStore, add_icon, filter_tasks, folder_tasks_path,
     global_tasks_path, icons_dir, launch_args, launch_request, move_env_file, move_env_var,

@@ -1,15 +1,23 @@
 //! State the task window binds. The Rune view is in the binary; these tests do not open one.
+//!
+//! Each run owns a libghostty terminal. The output window reads that grid; this crate does
+//! not draw it.
 
 #![deny(unsafe_code)]
 
+mod runs;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use vaelrun_core::{
-    Environment, EnvironmentInput, Error, Move, Scope, Task, TaskStore, add_icon,
-    build_environment, filter_tasks, launch_request, load_config, move_env_file, move_env_var,
+    Environment, EnvironmentInput, Error, Move, RunStore, RunSummary, Scope, Task, TaskStore,
+    add_icon, build_environment, filter_tasks, launch_request, load_config, move_env_file,
+    move_env_var,
 };
+
+pub use runs::{Rgb, RunSession, Screen, ScreenCell};
 
 fn failure(message: &str) -> Error {
     Error {
@@ -18,68 +26,14 @@ fn failure(message: &str) -> Error {
     }
 }
 
-/// Lines captured from a task run. A VT widget can replace the scroll that draws these.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TaskOutput {
-    lines: Vec<String>,
-    partial: String,
-}
-
-impl TaskOutput {
-    /// An empty log.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Completed lines, in the order they were captured.
-    #[must_use]
-    pub fn lines(&self) -> &[String] {
-        &self.lines
-    }
-
-    /// Drops every line and any unfinished tail.
-    pub fn clear(&mut self) {
-        self.lines.clear();
-        self.partial.clear();
-    }
-
-    /// Appends one finished line.
-    pub fn push_line(&mut self, line: impl Into<String>) {
-        self.lines.push(line.into());
-    }
-
-    /// Appends a chunk that may end mid-line. A newline finishes a line; the rest waits.
-    pub fn append_chunk(&mut self, chunk: &str) {
-        let mut rest = chunk;
-        while let Some(index) = rest.find('\n') {
-            let mut line = std::mem::take(&mut self.partial);
-            line.push_str(&rest[..index]);
-            if line.ends_with('\r') {
-                line.pop();
-            }
-            self.lines.push(line);
-            rest = &rest[index + 1..];
-        }
-        self.partial.push_str(rest);
-    }
-
-    /// Stores an unfinished tail as its own line.
-    pub fn finish(&mut self) {
-        if !self.partial.is_empty() {
-            self.lines.push(std::mem::take(&mut self.partial));
-        }
-    }
-}
-
-/// The working directory, filter, and resolved tasks the window shows.
+/// The working directory, filter, resolved tasks, and run terminals the window shows.
 pub struct WindowState {
     cwd: String,
     filter: String,
     store: TaskStore,
     tasks: Vec<Task>,
     selected: Option<usize>,
-    output: TaskOutput,
+    runs: RunSession,
     status: String,
     icon_dir: PathBuf,
 }
@@ -90,7 +44,20 @@ impl WindowState {
     /// # Errors
     ///
     /// Returns an IO or parse error from the global task file.
-    pub fn open(mut store: TaskStore, icon_dir: PathBuf) -> Result<Self, Error> {
+    pub fn open(store: TaskStore, icon_dir: PathBuf) -> Result<Self, Error> {
+        Self::with_runs(store, icon_dir, RunStore::memory()?)
+    }
+
+    /// Like [`WindowState::open`], but finished runs are stored in `runs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an IO or parse error from the global task file.
+    pub fn with_runs(
+        mut store: TaskStore,
+        icon_dir: PathBuf,
+        runs: RunStore,
+    ) -> Result<Self, Error> {
         let tasks = store.load_global()?;
         Ok(Self {
             cwd: String::new(),
@@ -98,7 +65,7 @@ impl WindowState {
             store,
             tasks,
             selected: None,
-            output: TaskOutput::new(),
+            runs: RunSession::new(runs),
             status: String::new(),
             icon_dir,
         })
@@ -166,10 +133,62 @@ impl WindowState {
         self.selected.and_then(|index| self.tasks.get(index))
     }
 
-    /// The line log from the last run.
+    /// Bumps when a chunk is applied, a run finishes, or the output selection changes.
     #[must_use]
-    pub fn output(&self) -> &TaskOutput {
-        &self.output
+    pub fn generation(&self) -> u64 {
+        self.runs.generation()
+    }
+
+    /// Replaces the callback reader threads invoke after a chunk is queued.
+    ///
+    /// The callback runs on a reader thread. It must not touch a terminal.
+    pub fn set_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.runs.set_wake(wake);
+    }
+
+    /// Drains queued output into each live terminal and its log.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a log or exit code cannot be stored.
+    pub fn pump(&mut self) -> Result<bool, Error> {
+        self.runs.pump()
+    }
+
+    /// Running and retained finished runs, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the history cannot be read.
+    pub fn run_list(&self) -> Result<Vec<RunSummary>, Error> {
+        self.runs.run_list()
+    }
+
+    /// The run the output window is showing.
+    #[must_use]
+    pub fn selected_run(&self) -> Option<i64> {
+        self.runs.selected_run()
+    }
+
+    /// Shows a live run, or replays a finished one into a new terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the run is missing, or a replay terminal cannot be created.
+    pub fn select_run(&mut self, id: i64) -> Result<(), Error> {
+        self.runs.select(id)
+    }
+
+    /// Visible grid of the selected run. Absent when nothing is selected.
+    ///
+    /// A cell with no explicit color leaves [`ScreenCell::color`] empty. The terminal
+    /// default, when set, is [`Screen::default_fg`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the terminal grid cannot be read.
+    pub fn selected_screen(&self) -> Result<Option<Screen>, Error> {
+        self.runs.selected_screen()
     }
 
     /// A short status from the last run or icon add. Empty when nothing has failed.
@@ -232,14 +251,15 @@ impl WindowState {
 
     /// Builds launch args and starts the selected command in the working directory.
     ///
-    /// The environment comes from [`build_environment`]. Stdout and stderr are appended
-    /// to [`WindowState::output`]. This does not pass `--no-trust` and does not spawn `vrun`.
+    /// The environment comes from [`build_environment`]. Stdout and stderr are piped into
+    /// that run's terminal. This does not wait for the child, pass `--no-trust`, or spawn
+    /// `vrun`. Call [`WindowState::pump`] to apply output that has arrived.
     ///
     /// # Errors
     ///
     /// Returns an error when nothing is selected, the working directory is missing, or the
     /// command cannot start.
-    pub fn run_selected(&mut self) -> Result<i32, Error> {
+    pub fn run_selected(&mut self) -> Result<i64, Error> {
         let task = self
             .selected()
             .cloned()
@@ -255,23 +275,14 @@ impl WindowState {
             return Err(failure("task command is empty"));
         };
         let env = environment(&task, &cwd, request.injector.as_deref())?;
-        let output = Command::new(program)
-            .args(&command[1..])
+        let mut cmd = Command::new(program);
+        cmd.args(&command[1..])
             .current_dir(&cwd)
             .env_clear()
-            .envs(env.pairs().iter().cloned())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|_| failure("cannot start command"))?;
-        self.output.clear();
-        self.output
-            .append_chunk(&String::from_utf8_lossy(&output.stdout));
-        self.output
-            .append_chunk(&String::from_utf8_lossy(&output.stderr));
-        self.output.finish();
+            .envs(env.pairs().iter().cloned());
+        let id = self.runs.spawn(&task.name, &self.cwd, cmd)?;
         self.status.clear();
-        Ok(output.status.code().unwrap_or(1))
+        Ok(id)
     }
 
     fn reload(&mut self) -> Result<(), Error> {
@@ -440,14 +451,5 @@ mod tests {
         assert_eq!(state.selected().unwrap().env[0].0, "MODE");
         state.move_file(0, Move::Up).unwrap();
         assert_eq!(state.selected().unwrap().env_files[0], late);
-    }
-
-    #[test]
-    fn output_keeps_a_partial_line() {
-        let mut output = TaskOutput::new();
-        output.append_chunk("one\ntwo");
-        assert_eq!(output.lines(), ["one".to_string()]);
-        output.finish();
-        assert_eq!(output.lines(), ["one".to_string(), "two".to_string()]);
     }
 }

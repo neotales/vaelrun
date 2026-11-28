@@ -403,7 +403,7 @@ fn validate_env_key(key: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
     let home = home.or_else(|| {
         if cfg!(windows) {
