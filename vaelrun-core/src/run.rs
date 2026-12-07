@@ -410,12 +410,7 @@ fn run_alias_script(source: &str, args: &[OsString], ctx: &Ctx<'_>) -> Result<i3
         .fail_fast(true)
         .current_dir(ctx.cwd)
         .env_clear()
-        .envs(
-            ctx.env
-                .utf8
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        )
+        .envs(script_envs(ctx))
         .args(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
     let output = runner
         .run(source)
@@ -543,6 +538,8 @@ fn is_builtin(suffix: &str) -> bool {
             | ".nu"
             | ".exs"
             | ".lua"
+            | ".vjs"
+            | ".vts"
             | ".php"
             | ".tcl"
             | ".fish"
@@ -612,6 +609,7 @@ fn script_builder(suffix: &str, path: &str, args: &[&str]) -> Option<neotales_ex
         ".nu" => neotales_run_script::nushell::file(path, args.iter().copied()),
         ".exs" => neotales_run_script::elixir::file(path, args.iter().copied()),
         ".lua" => neotales_run_script::lua::file(path, args.iter().copied()),
+        ".vjs" | ".vts" => vaeljs_command(path, &[], args),
         ".php" => neotales_run_script::php::file(path, args.iter().copied()),
         ".tcl" => neotales_run_script::tcl::file(path, args.iter().copied()),
         ".fish" => neotales_run_script::fish::file(path, args.iter().copied()),
@@ -714,6 +712,78 @@ fn javascript_script(path: &str, args: &[&str]) -> neotales_exec::Command {
     }
 }
 
+const VJS: &str = "vjs";
+const VJS_LITE: &str = "vjs-lite";
+
+static VJS_REGISTER: std::sync::Once = std::sync::Once::new();
+
+/// Register `vjs` and `vjs-lite` once, the way `neotales-run-script` registers node.
+///
+/// `neotales-run-script` has no VaelJS module, so vaelrun owns the registration.
+/// The crate then searches `RUN_VJS_EXE` / `RUN_VJS_LITE_EXE`, then the platform
+/// candidates that exist as files.
+fn ensure_vaeljs_registered() {
+    VJS_REGISTER.call_once(|| {
+        register_vaeljs(VJS, "RUN_VJS_EXE", VJS);
+        register_vaeljs(VJS_LITE, "RUN_VJS_LITE_EXE", VJS_LITE);
+    });
+}
+
+fn register_vaeljs(name: &str, variable: &str, binary: &str) {
+    neotales_exec::register(
+        name,
+        neotales_exec::Executable {
+            name: name.to_owned(),
+            variable: variable.to_owned(),
+            windows: vec![
+                format!("${{USERPROFILE}}\\.cargo\\bin\\{binary}.exe"),
+                format!("${{LOCALAPPDATA}}\\vjs\\{binary}.exe"),
+            ],
+            linux: vec![
+                format!("${{HOME}}/.cargo/bin/{binary}"),
+                format!("/usr/local/bin/{binary}"),
+                format!("/usr/bin/{binary}"),
+            ],
+            ..neotales_exec::Executable::default()
+        },
+    );
+}
+
+/// `vjs <script> <args>`, preferring vjs and falling back to vjs-lite.
+///
+/// When neither binary resolves, the bare name `vjs` is kept so trust still
+/// refuses a PATH-only hit instead of silently accepting one.
+fn vaeljs_command(script: &str, shell_args: &[&str], extras: &[&str]) -> neotales_exec::Command {
+    ensure_vaeljs_registered();
+    let program = neotales_exec::find(VJS, None)
+        .or_else(|_| neotales_exec::find(VJS_LITE, None))
+        .unwrap_or_else(|_| PathBuf::from(VJS));
+    vaeljs_build(program, script, shell_args, extras)
+}
+
+/// `vjs-lite <script> <args>`, with the bare name kept when it is not on disk.
+fn vaeljs_lite_command(
+    script: &str,
+    shell_args: &[&str],
+    extras: &[&str],
+) -> neotales_exec::Command {
+    ensure_vaeljs_registered();
+    let program = neotales_exec::find(VJS_LITE, None).unwrap_or_else(|_| PathBuf::from(VJS_LITE));
+    vaeljs_build(program, script, shell_args, extras)
+}
+
+fn vaeljs_build(
+    program: PathBuf,
+    script: &str,
+    shell_args: &[&str],
+    extras: &[&str],
+) -> neotales_exec::Command {
+    let mut args: Vec<OsString> = shell_args.iter().map(OsString::from).collect();
+    args.push(OsString::from(script));
+    args.extend(extras.iter().map(OsString::from));
+    neotales_exec::Command::new(program).args(args)
+}
+
 fn runtime_name(interpreter: &str) -> Option<&'static str> {
     let base = Path::new(interpreter)
         .file_name()
@@ -731,6 +801,8 @@ fn runtime_name(interpreter: &str) -> Option<&'static str> {
         "node" => Some("node"),
         "bun" => Some("bun"),
         "deno" => Some("deno"),
+        "vjs" => Some("vjs"),
+        "vjs-lite" => Some("vjs-lite"),
         "nu" => Some("nu"),
         "elixir" => Some("elixir"),
         "uv" => Some("uv"),
@@ -790,6 +862,8 @@ fn runtime_shebang(
         "deno" => {
             deno::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())
         }
+        "vjs" => vaeljs_command(script, shell_args, extras),
+        "vjs-lite" => vaeljs_lite_command(script, shell_args, extras),
         "python" if shell_args.is_empty() => python::file(script, extras.iter().copied()),
         "python" => python::new(std::iter::empty())
             .args(shell_args.iter().copied())
@@ -1082,17 +1156,41 @@ fn run_script(path: &Path, extras: &[OsString], detach: bool, ctx: &Ctx<'_>) -> 
         .fail_fast(true)
         .current_dir(ctx.cwd)
         .env_clear()
-        .envs(
-            ctx.env
-                .utf8
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        )
+        .envs(script_envs(ctx))
         .args(extras.iter().map(|arg| arg.to_string_lossy().into_owned()));
     let output = runner
         .run(source)
         .map_err(|err| Error::new(1, format!("script: {err}")))?;
     Ok(output.code)
+}
+
+/// The host family a `.vrun` script branches on through `VAELRUN_OS`.
+fn os_family() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+/// Child environment for an exec-script runner.
+///
+/// `VAELRUN_OS` is added when the merged environment does not already carry it,
+/// so a `.vrun` file or exec-script alias can branch on the compile target
+/// without `{{ }}` templates and without overriding a value the caller set.
+fn script_envs<'a>(ctx: &'a Ctx<'_>) -> Vec<(&'a str, &'a str)> {
+    let mut envs: Vec<(&str, &str)> = ctx
+        .env
+        .utf8
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    if ctx.env.get("VAELRUN_OS").is_none() {
+        envs.push(("VAELRUN_OS", os_family()));
+    }
+    envs
 }
 
 fn spawn(argv: &[OsString], ctx: &Ctx<'_>, detach: bool) -> Result<i32, Error> {
@@ -1551,6 +1649,12 @@ mod tests {
             .unwrap()
             .to_string_lossy();
         assert!(name == "nu" || name == "nu.exe", "{program}");
+    }
+
+    #[test]
+    fn vaeljs_suffixes_are_builtin() {
+        assert!(is_builtin(".vjs"));
+        assert!(is_builtin(".vts"));
     }
 
     #[test]

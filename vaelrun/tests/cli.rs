@@ -34,6 +34,17 @@ fn write_exe(path: &Path, body: &str) {
     fs::set_permissions(path, perms).unwrap();
 }
 
+/// A fake runtime that writes `$0` and its arguments to `log`.
+fn write_recorder(path: &Path, log: &Path) {
+    write_exe(
+        path,
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$0\" > '{log}'\nfor arg in \"$@\"; do printf ' %s' \"$arg\" >> '{log}'; done\nprintf '\\n' >> '{log}'\nexit 0\n",
+            log = log.display()
+        ),
+    );
+}
+
 #[test]
 fn complete_bash_mentions_vrun() {
     let out = Command::new(vrun())
@@ -296,6 +307,65 @@ fn vrun_script_if_else_runs_without_templates() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn vrun_script_os_branch_uses_the_host_family() {
+    let expected = if cfg!(target_os = "macos") {
+        "macos\n"
+    } else {
+        "linux\n"
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("os.vrun");
+    fs::write(
+        &script,
+        format!(
+            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"macos\" {{\n    {echo} macos\n}} else {{\n    {echo} linux\n}}\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("VAELRUN_OS")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+}
+
+#[test]
+fn vrun_script_os_branch_keeps_the_parent_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("os.vrun");
+    fs::write(
+        &script,
+        format!(
+            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"macos\" {{\n    {echo} macos\n}} else {{\n    {echo} linux\n}}\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("VAELRUN_OS", "windows")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "windows\n");
 }
 
 #[test]
@@ -618,6 +688,37 @@ fn opener_seam(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         &format!("#!/bin/sh\nprintf '%s' \"$1\" > {}\n", log.display()),
     );
     (log, opener)
+}
+
+#[test]
+fn env_shebang_uses_the_named_interpreter_from_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let log = dir.path().join("argv");
+    let fake = bin.join("fakeinterp");
+    write_recorder(&fake, &log);
+    let cfg = dir.path().join("config.ini");
+    fs::write(&cfg, format!("[bin]\n{}\n", bin.display())).unwrap();
+    let script = dir.path().join("app");
+    fs::write(&script, "#!/usr/bin/env fakeinterp\nsay hi\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env("VAELRUN_CONFIG", &cfg)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = fs::read_to_string(&log).unwrap();
+    let recorded = recorded.trim_end();
+    assert!(!recorded.contains("/usr/bin/env"), "{recorded}");
+    let mut parts = recorded.split(' ');
+    assert_eq!(parts.next(), Some(fake.display().to_string().as_str()));
+    assert_eq!(parts.next(), Some(script.display().to_string().as_str()));
 }
 
 #[test]
@@ -1001,6 +1102,142 @@ fn wait_file(path: &Path) -> String {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("timed out waiting for {}", path.display());
+}
+
+#[test]
+fn vjs_suffix_uses_the_vjs_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("argv");
+    let fake = dir.path().join("vjs");
+    write_recorder(&fake, &log);
+    let script = dir.path().join("app.vjs");
+    fs::write(&script, "print(1)\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env("RUN_VJS_EXE", &fake)
+        .env_remove("RUN_VJS_LITE_EXE")
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = fs::read_to_string(&log).unwrap();
+    let mut parts = recorded.trim_end().split(' ');
+    assert_eq!(parts.next(), Some(fake.display().to_string().as_str()));
+    assert_eq!(parts.next(), Some(script.display().to_string().as_str()));
+}
+
+#[test]
+fn vts_suffix_uses_the_vjs_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("argv");
+    let fake = dir.path().join("vjs");
+    write_recorder(&fake, &log);
+    let script = dir.path().join("app.vts");
+    fs::write(&script, "let x = 1\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env("RUN_VJS_EXE", &fake)
+        .env_remove("RUN_VJS_LITE_EXE")
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = fs::read_to_string(&log).unwrap();
+    let mut parts = recorded.trim_end().split(' ');
+    assert_eq!(parts.next(), Some(fake.display().to_string().as_str()));
+    assert_eq!(parts.next(), Some(script.display().to_string().as_str()));
+}
+
+#[test]
+fn vjs_suffix_falls_back_to_vjs_lite() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("argv");
+    let lite = dir.path().join("vjs-lite");
+    write_recorder(&lite, &log);
+    let script = dir.path().join("app.vjs");
+    fs::write(&script, "print(1)\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("RUN_VJS_EXE")
+        .env("RUN_VJS_LITE_EXE", &lite)
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = fs::read_to_string(&log).unwrap();
+    let mut parts = recorded.trim_end().split(' ');
+    assert_eq!(parts.next(), Some(lite.display().to_string().as_str()));
+    assert_eq!(parts.next(), Some(script.display().to_string().as_str()));
+}
+
+#[test]
+fn ts_suffix_is_not_vjs_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let vjs_log = dir.path().join("vjs-argv");
+    let fake = dir.path().join("vjs");
+    write_recorder(&fake, &vjs_log);
+    let script = dir.path().join("app.ts");
+    fs::write(&script, "const x = 1;\n").unwrap();
+    let _ = Command::new(vrun())
+        .arg(&script)
+        .env("RUN_VJS_EXE", &fake)
+        .env_remove("RUN_VJS_LITE_EXE")
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert!(!vjs_log.exists(), ".ts must stay on bun or node, not vjs");
+}
+
+#[test]
+fn ts_extension_template_wins_over_the_builtin_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_log = dir.path().join("runner-argv");
+    let runner = dir.path().join("ts-runner");
+    write_recorder(&runner, &fake_log);
+    let vjs_log = dir.path().join("vjs-argv");
+    let fake_vjs = dir.path().join("vjs");
+    write_recorder(&fake_vjs, &vjs_log);
+    let cfg = dir.path().join("config.ini");
+    fs::write(
+        &cfg,
+        format!("[extensions]\n.ts = {} $s\n", runner.display()),
+    )
+    .unwrap();
+    let script = dir.path().join("app.ts");
+    fs::write(&script, "const x = 1;\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env("VAELRUN_CONFIG", &cfg)
+        .env("RUN_VJS_EXE", &fake_vjs)
+        .env_remove("RUN_VJS_LITE_EXE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = fs::read_to_string(&fake_log).unwrap();
+    let mut parts = recorded.trim_end().split(' ');
+    assert_eq!(parts.next(), Some(runner.display().to_string().as_str()));
+    assert_eq!(parts.next(), Some(script.display().to_string().as_str()));
+    assert!(!vjs_log.exists(), "[extensions] must win over vjs");
 }
 
 #[test]

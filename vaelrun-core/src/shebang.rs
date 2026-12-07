@@ -127,4 +127,15 @@ mod tests {
         assert_eq!(direct.interpreter, "/bin/bash");
         assert_eq!(direct.args, vec!["-e".to_string()]);
     }
+
+    #[test]
+    fn env_marker_is_not_an_interpreter() {
+        let plain = parse_shebang_line("#!/usr/bin/env python3").unwrap();
+        assert_eq!(plain.interpreter, "python3");
+        assert!(plain.args.is_empty());
+
+        let vjs = parse_shebang_line("#!/usr/bin/env -S vjs --allow-remote").unwrap();
+        assert_eq!(vjs.interpreter, "vjs");
+        assert_eq!(vjs.args, vec!["--allow-remote".to_string()]);
+    }
 }
