@@ -49,6 +49,11 @@ impl Config {
     pub(crate) fn inner(&self) -> &config::Config {
         &self.inner
     }
+
+    /// Merge a folder overlay, keeping `[bin]`, `[detach]`, and `[scripts]` append rules.
+    pub(crate) fn merge(&mut self, other: config::Config) {
+        self.inner.merge(other);
+    }
 }
 
 /// The environment a child process receives.

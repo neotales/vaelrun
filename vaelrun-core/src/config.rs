@@ -20,7 +20,9 @@ pub(crate) struct Config {
     pub extensions: BTreeMap<String, String>,
     /// Suffixes vrun may sniff for a shebang. They are not executors.
     pub scripts: Vec<String>,
-    pub aliases: BTreeMap<String, Vec<String>>,
+    /// Raw alias value. A simple value is split into argv at dispatch; a value with
+    /// script syntax is run by `neotales-exec-script`.
+    pub aliases: BTreeMap<String, String>,
     /// `None` when no file set `[trust]`.
     pub trust: Option<bool>,
     /// `None` when this file did not set `[secrets] injector`. Empty means off.
@@ -131,9 +133,52 @@ pub(crate) fn load_config(paths: &[PathBuf]) -> Result<Config, Error> {
     Ok(cfg)
 }
 
+/// Folder overlays, in order. `.vrun.ini` wins over `vrun.ini`.
+pub(crate) fn folder_config_paths(cwd: &Path) -> [PathBuf; 2] {
+    [cwd.join("vrun.ini"), cwd.join(".vrun.ini")]
+}
+
+/// Load the folder INI files for `cwd` and merge them in order.
+///
+/// `[trust]` and `[open]` are ignored completely in a folder file, including a
+/// value that would be invalid elsewhere. A missing file is ignored; any other
+/// parse error is returned.
+pub(crate) fn load_folder_config(cwd: &Path) -> Result<Config, Error> {
+    let mut cfg = Config::default();
+    for path in folder_config_paths(cwd) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => cfg.merge(parse_folder_config(&text, &path)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(Error::io(&path, &err)),
+        }
+    }
+    Ok(cfg)
+}
+
+/// `true` when an alias value carries script syntax instead of argv.
+///
+/// A newline, `|`, `&&`, `||`, or a leading `if` means the value is exec-script
+/// source. A plain argv such as `dotnet build` is not.
+pub(crate) fn alias_is_script(value: &str) -> bool {
+    value.contains('\n')
+        || value.contains('|')
+        || value.contains("&&")
+        || value.contains("||")
+        || value.trim_start().starts_with("if")
+}
+
 pub(crate) fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
+    parse_ini(text, path, false)
+}
+
+fn parse_folder_config(text: &str, path: &Path) -> Result<Config, Error> {
+    parse_ini(text, path, true)
+}
+
+fn parse_ini(text: &str, path: &Path, folder: bool) -> Result<Config, Error> {
     let mut cfg = Config::default();
     let mut section = String::new();
+    let mut last_alias: Option<String> = None;
     for (idx, raw) in text.lines().enumerate() {
         let line_no = idx + 1;
         let line = strip_comment(raw).trim();
@@ -148,6 +193,10 @@ pub(crate) fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
             if section.is_empty() {
                 return Err(Error::at(path, line_no, "invalid section"));
             }
+            last_alias = None;
+            continue;
+        }
+        if folder && matches!(section.as_str(), "trust" | "open") {
             continue;
         }
         match section.as_str() {
@@ -161,6 +210,37 @@ pub(crate) fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
                     "detach" => cfg.detach.push(line.to_string()),
                     _ => cfg.scripts.push(normalize_suffix(line)),
                 }
+            }
+            "alias" => {
+                // An indented line that is not `key = value` continues the previous alias.
+                if is_indented(raw) && alias_key(line).is_none() {
+                    let Some(key) = last_alias.as_ref() else {
+                        return Err(Error::at(path, line_no, "expected key=value"));
+                    };
+                    let value = cfg.aliases.get_mut(key).expect("tracked alias");
+                    value.push('\n');
+                    value.push_str(line);
+                    continue;
+                }
+                let Some((key, value)) = split_kv(line) else {
+                    return Err(Error::at(path, line_no, "expected key=value"));
+                };
+                if key.is_empty() {
+                    return Err(Error::at(path, line_no, "expected key=value"));
+                }
+                let raw_value = value.to_string();
+                if raw_value.is_empty() {
+                    return Err(Error::at(path, line_no, "invalid alias"));
+                }
+                if !alias_is_script(&raw_value) {
+                    let argv = crate::template::split_quoted(&raw_value)
+                        .map_err(|_| Error::at(path, line_no, "invalid alias"))?;
+                    if argv.is_empty() {
+                        return Err(Error::at(path, line_no, "invalid alias"));
+                    }
+                }
+                cfg.aliases.insert(key.to_string(), raw_value);
+                last_alias = Some(key.to_string());
             }
             "open" => {
                 let Some((key, value)) = split_kv(line) else {
@@ -179,7 +259,7 @@ pub(crate) fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
                     }
                 }
             }
-            "extensions" | "alias" | "trust" => {
+            "extensions" | "trust" => {
                 let Some((key, value)) = split_kv(line) else {
                     return Err(Error::at(path, line_no, "expected key=value"));
                 };
@@ -193,14 +273,6 @@ pub(crate) fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
                         }
                         cfg.extensions
                             .insert(normalize_suffix(key), value.to_string());
-                    }
-                    "alias" => {
-                        let argv = crate::template::split_quoted(value)
-                            .map_err(|_| Error::at(path, line_no, "invalid alias"))?;
-                        if argv.is_empty() {
-                            return Err(Error::at(path, line_no, "invalid alias"));
-                        }
-                        cfg.aliases.insert(key.to_string(), argv);
                     }
                     "trust" => {
                         if key != "mode" {
@@ -254,6 +326,24 @@ fn parse_trust_mode(value: &str) -> Option<bool> {
 fn split_kv(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once('=')?;
     Some((key.trim(), value.trim()))
+}
+
+/// A leading space or tab marks an alias continuation inside `[alias]`.
+fn is_indented(raw: &str) -> bool {
+    raw.starts_with(' ') || raw.starts_with('\t')
+}
+
+/// The key of a `key = value` line when the key has no whitespace.
+///
+/// An indented script line such as `if $ENV == "prod" {` has no valid key, so it
+/// stays a continuation.
+fn alias_key(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once('=')?;
+    let key = key.trim();
+    if key.is_empty() || key.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(key)
 }
 
 fn strip_comment(line: &str) -> &str {

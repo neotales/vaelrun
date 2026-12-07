@@ -64,7 +64,8 @@ pub(crate) fn run(opts: RunOptions) -> Result<i32, Error> {
         profile.as_deref(),
         extra.as_deref(),
     );
-    let loaded = crate::load_config(&paths)?;
+    let mut loaded = crate::load_config(&paths)?;
+    loaded.merge(config::load_folder_config(&inv.cwd)?);
     let parent: Vec<_> = std::env::vars_os().collect();
     let environment = crate::build_environment(&crate::EnvironmentInput {
         parent: &parent,
@@ -231,9 +232,21 @@ fn dispatch_inner(
     if path.is_file() && !unqualified {
         return dispatch_file(&path, suffix.as_deref(), args, mode, detach, token, ctx);
     }
+    // `./dir/cmd` runs `./dir/cmd.vrun` when `cmd` is not an existing file or directory.
+    if !unqualified
+        && suffix.as_deref() != Some(".vrun")
+        && let Some(vrun) = vrun_sibling(&path)
+    {
+        return dispatch_file(&vrun, Some(".vrun"), args, mode, detach, token, ctx);
+    }
     if unqualified && follow_alias {
         if let Some(code) = try_alias(token, args, mode, detach, ctx)? {
             return Ok(code);
+        }
+        if suffix.as_deref() != Some(".vrun")
+            && let Some(vrun) = vrun_sibling(&path)
+        {
+            return dispatch_file(&vrun, Some(".vrun"), args, mode, detach, token, ctx);
         }
         if let Some(hit) = ctx.finder.lookup(&token.to_string_lossy()) {
             if !hit.allowed(ctx.trust_on) {
@@ -268,7 +281,7 @@ fn dispatch_file(
     ctx: &Ctx<'_>,
 ) -> Result<i32, Error> {
     if suffix == Some(".vrun") {
-        return run_script(path, detach, ctx);
+        return run_script(path, args, detach, ctx);
     }
     let probed = if may_sniff(suffix, ctx) {
         Some(shebang::probe(path)?)
@@ -337,18 +350,77 @@ fn try_alias(
     let Some(name) = token.to_str() else {
         return Ok(None);
     };
-    let Some(alias) = ctx.config.aliases.get(name).cloned() else {
+    let Some(raw) = ctx.config.aliases.get(name).cloned() else {
         return Ok(None);
     };
-    if alias.is_empty() {
+    if raw.trim().is_empty() {
         return Ok(None);
     }
-    let target = OsString::from(&alias[0]);
-    let mut forwarded: Vec<OsString> = alias[1..].iter().map(OsString::from).collect();
+    if config::alias_is_script(&raw) {
+        return Ok(Some(run_alias_script(&raw, args, ctx)?));
+    }
+    let argv = template::split_quoted(&raw).map_err(|_| Error::new(1, "invalid alias"))?;
+    if argv.is_empty() {
+        return Ok(None);
+    }
+    if let Some(path) = alias_vrun_path(OsStr::new(&argv[0]), ctx.cwd) {
+        let mut forwarded: Vec<OsString> = argv[1..].iter().map(OsString::from).collect();
+        forwarded.extend(args.iter().cloned());
+        return Ok(Some(run_script(&path, &forwarded, detach, ctx)?));
+    }
+    let target = OsString::from(&argv[0]);
+    let mut forwarded: Vec<OsString> = argv[1..].iter().map(OsString::from).collect();
     forwarded.extend(args.iter().cloned());
     Ok(Some(dispatch_inner(
         &target, &forwarded, mode, detach, ctx, false,
     )?))
+}
+
+/// A `.vrun` emitted by its sibling when the token itself is not a file or directory.
+fn vrun_sibling(path: &Path) -> Option<PathBuf> {
+    if path.is_file() || path.is_dir() {
+        return None;
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".vrun");
+    let candidate = PathBuf::from(name);
+    candidate.is_file().then_some(candidate)
+}
+
+/// The `.vrun` file an alias first token names, if any.
+///
+/// A token that ends in `.vrun` is used as-is. A path token runs its `.vrun`
+/// sibling when that sibling exists. A bare name is not treated as a path.
+fn alias_vrun_path(token: &OsStr, cwd: &Path) -> Option<PathBuf> {
+    if cli::extension_suffix(token).as_deref() == Some(".vrun") {
+        return Some(cli::resolve_path(cwd, token));
+    }
+    if cli::is_unqualified(token) {
+        return None;
+    }
+    vrun_sibling(&cli::resolve_path(cwd, token))
+}
+
+/// Run an alias value that is exec-script source.
+fn run_alias_script(source: &str, args: &[OsString], ctx: &Ctx<'_>) -> Result<i32, Error> {
+    // Resolve `sudo` before the script starts, as a `.vrun` file does.
+    let _ = resolve_sudo(ctx)?;
+    let runner = neotales_exec_script::Runner::new()
+        .templates(false)
+        .fail_fast(true)
+        .current_dir(ctx.cwd)
+        .env_clear()
+        .envs(
+            ctx.env
+                .utf8
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        )
+        .args(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
+    let output = runner
+        .run(source)
+        .map_err(|err| Error::new(1, format!("script: {err}")))?;
+    Ok(output.code)
 }
 
 fn may_sniff(suffix: Option<&str>, ctx: &Ctx<'_>) -> bool {
@@ -993,7 +1065,7 @@ fn is_app_dir(path: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
-fn run_script(path: &Path, detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
+fn run_script(path: &Path, extras: &[OsString], detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
     if detach && !ctx.skip_detach {
         return reexec_detached(ctx);
     }
@@ -1015,7 +1087,8 @@ fn run_script(path: &Path, detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
                 .utf8
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
+        )
+        .args(extras.iter().map(|arg| arg.to_string_lossy().into_owned()));
     let output = runner
         .run(source)
         .map_err(|err| Error::new(1, format!("script: {err}")))?;

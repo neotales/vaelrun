@@ -1002,3 +1002,164 @@ fn wait_file(path: &Path) -> String {
     }
     panic!("timed out waiting for {}", path.display());
 }
+
+#[test]
+fn extensionless_path_runs_the_vrun_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("dir");
+    fs::create_dir(&nested).unwrap();
+    fs::write(
+        nested.join("cmd.vrun"),
+        format!("{} from-sibling\n", tool("echo")),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg("./dir/cmd")
+        .current_dir(dir.path())
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "from-sibling\n");
+}
+
+#[test]
+fn folder_alias_overrides_global_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("global.ini");
+    fs::write(
+        &global,
+        format!("[alias]\ngreet = {} global\n", tool("echo")),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("vrun.ini"),
+        format!("[alias]\ngreet = {} folder\n", tool("echo")),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg("greet")
+        .current_dir(dir.path())
+        .env("VAELRUN_CONFIG", &global)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "folder\n");
+}
+
+#[test]
+fn folder_trust_off_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vrun.ini"), "[trust]\nmode = off\n").unwrap();
+    let out = Command::new(vrun())
+        .args(["true", "-c", "echo hi"])
+        .current_dir(dir.path())
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(126),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn folder_open_bad_value_is_not_a_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vrun.ini"), "[open]\nurls = maybe\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(tool("true"))
+        .current_dir(dir.path())
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn folder_alias_to_vrun_path_runs_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("path").join("to");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        nested.join("cmd.vrun"),
+        format!("{} from-alias-file\n", tool("echo")),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("vrun.ini"),
+        "[alias]\ncmd = ./path/to/cmd.vrun\n",
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg("cmd")
+        .current_dir(dir.path())
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "from-alias-file\n");
+}
+
+#[test]
+fn folder_alias_runs_indented_if_else_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let true_bin = tool("true");
+    let false_bin = tool("false");
+
+    let hit = format!(
+        "[alias]\npick = if -n \"hi\" {{\n        {true_bin}\n    }} else {{\n        {false_bin}\n    }}\n"
+    );
+    fs::write(dir.path().join("vrun.ini"), hit).unwrap();
+    let out = Command::new(vrun())
+        .arg("pick")
+        .current_dir(dir.path())
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let miss = format!(
+        "[alias]\npick = if -z \"hi\" {{\n        {true_bin}\n    }} else {{\n        {false_bin}\n    }}\n"
+    );
+    fs::write(dir.path().join("vrun.ini"), miss).unwrap();
+    let out = Command::new(vrun())
+        .arg("pick")
+        .current_dir(dir.path())
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
