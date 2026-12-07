@@ -1,8 +1,7 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use crate::RunOptions;
 use crate::cli::{self, Invocation};
@@ -10,7 +9,6 @@ use crate::config::{self, Config, HostOs};
 use crate::dotenv::{self, EnvMap};
 use crate::error::Error;
 use crate::resolve::{self, Finder};
-use crate::script::{self, Graph, Pipeline};
 use crate::shebang::{self, Shebang};
 use crate::template;
 
@@ -531,29 +529,29 @@ fn script_builder(suffix: &str, path: &str, args: &[&str]) -> Option<neotales_ex
     Some(match suffix {
         ".sh" => shell_script(path, args),
         ".ps1" => powershell_script(path, args),
-        ".ts" | ".tsx" => neotales_exec_script::bun::file(path, args.iter().copied()),
+        ".ts" | ".tsx" => neotales_run_script::bun::file(path, args.iter().copied()),
         ".js" | ".mjs" | ".cjs" => javascript_script(path, args),
-        ".go" => neotales_exec_script::golang::file(path, args.iter().copied()),
+        ".go" => neotales_run_script::golang::file(path, args.iter().copied()),
         ".cs" | ".csx" | ".dll" | ".exe" | ".csproj" | ".fsproj" | ".vbproj" => {
-            neotales_exec_script::dotnet::file(path, args.iter().copied())
+            neotales_run_script::dotnet::file(path, args.iter().copied())
         }
         ".py" => python_script(path, args),
-        ".rb" => neotales_exec_script::ruby::file(path, args.iter().copied()),
-        ".nu" => neotales_exec_script::nushell::file(path, args.iter().copied()),
-        ".exs" => neotales_exec_script::elixir::file(path, args.iter().copied()),
-        ".lua" => neotales_exec_script::lua::file(path, args.iter().copied()),
-        ".php" => neotales_exec_script::php::file(path, args.iter().copied()),
-        ".tcl" => neotales_exec_script::tcl::file(path, args.iter().copied()),
-        ".fish" => neotales_exec_script::fish::file(path, args.iter().copied()),
-        ".groovy" => neotales_exec_script::groovy::file(path, args.iter().copied()),
-        ".awk" => neotales_exec_script::awk::file(path, args.iter().copied()),
-        ".dart" => neotales_exec_script::dart::file(path, args.iter().copied()),
-        ".jl" => neotales_exec_script::julia::file(path, args.iter().copied()),
-        ".pl" => neotales_exec_script::perl::file(path, args.iter().copied()),
-        ".rkt" => neotales_exec_script::racket::file(path, args.iter().copied()),
-        ".zsh" => neotales_exec_script::zsh::file(path, args.iter().copied()),
-        ".bat" | ".cmd" => neotales_exec_script::cmd::file(path, args.iter().copied()),
-        ".r" => neotales_exec_script::r::file(path, args.iter().copied()),
+        ".rb" => neotales_run_script::ruby::file(path, args.iter().copied()),
+        ".nu" => neotales_run_script::nushell::file(path, args.iter().copied()),
+        ".exs" => neotales_run_script::elixir::file(path, args.iter().copied()),
+        ".lua" => neotales_run_script::lua::file(path, args.iter().copied()),
+        ".php" => neotales_run_script::php::file(path, args.iter().copied()),
+        ".tcl" => neotales_run_script::tcl::file(path, args.iter().copied()),
+        ".fish" => neotales_run_script::fish::file(path, args.iter().copied()),
+        ".groovy" => neotales_run_script::groovy::file(path, args.iter().copied()),
+        ".awk" => neotales_run_script::awk::file(path, args.iter().copied()),
+        ".dart" => neotales_run_script::dart::file(path, args.iter().copied()),
+        ".jl" => neotales_run_script::julia::file(path, args.iter().copied()),
+        ".pl" => neotales_run_script::perl::file(path, args.iter().copied()),
+        ".rkt" => neotales_run_script::racket::file(path, args.iter().copied()),
+        ".zsh" => neotales_run_script::zsh::file(path, args.iter().copied()),
+        ".bat" | ".cmd" => neotales_run_script::cmd::file(path, args.iter().copied()),
+        ".r" => neotales_run_script::r::file(path, args.iter().copied()),
         _ => return None,
     })
 }
@@ -561,9 +559,9 @@ fn script_builder(suffix: &str, path: &str, args: &[&str]) -> Option<neotales_ex
 /// `find` only accepts a registered absolute candidate. A bare name left by the
 /// builder is resolved here, so trust still refuses a PATH-only hit.
 fn authorize_builder(cmd: neotales_exec::Command, ctx: &Ctx<'_>) -> Result<Vec<OsString>, Error> {
-    let resolved = authorize_runtime(cmd.program(), ctx)?;
+    let resolved = authorize_runtime(cmd.get_program(), ctx)?;
     let mut argv = vec![resolved.into()];
-    argv.extend(cmd.arguments().iter().cloned());
+    argv.extend(cmd.get_args().map(OsString::from));
     Ok(argv)
 }
 
@@ -579,16 +577,16 @@ fn authorize_runtime(program: &OsStr, ctx: &Ctx<'_>) -> Result<PathBuf, Error> {
 }
 
 fn runtime_resolved(cmd: &neotales_exec::Command, name: &str) -> bool {
-    let program = cmd.program();
+    let program = cmd.get_program();
     program != OsStr::new(name) && Path::new(program).is_absolute()
 }
 
 fn shell_script(path: &str, args: &[&str]) -> neotales_exec::Command {
-    let bash = neotales_exec_script::bash::file(path, args.iter().copied());
+    let bash = neotales_run_script::bash::file(path, args.iter().copied());
     if runtime_resolved(&bash, "bash") || neotales_exec::find("bash", None).is_ok() {
         bash
     } else {
-        neotales_exec_script::sh::file(path, args.iter().copied())
+        neotales_run_script::sh::file(path, args.iter().copied())
     }
 }
 
@@ -596,13 +594,13 @@ const PS_FLAGS: [&str; 1] = ["-NoLogo"];
 
 fn powershell_script(path: &str, args: &[&str]) -> neotales_exec::Command {
     let pwsh =
-        neotales_exec_script::pwsh::file_with_shell_args(path, PS_FLAGS, args.iter().copied());
+        neotales_run_script::pwsh::file_with_shell_args(path, PS_FLAGS, args.iter().copied());
     // A mise shim is not a registered candidate. Keep the bare name so trust still
     // refuses a PATH-only hit; do not resolve it here.
     if runtime_resolved(&pwsh, "pwsh") || pwsh_available() {
         pwsh
     } else {
-        neotales_exec_script::powershell::file_with_shell_args(path, PS_FLAGS, args.iter().copied())
+        neotales_run_script::powershell::file_with_shell_args(path, PS_FLAGS, args.iter().copied())
     }
 }
 
@@ -627,20 +625,20 @@ fn pwsh_available() -> bool {
 }
 
 fn python_script(path: &str, args: &[&str]) -> neotales_exec::Command {
-    let python = neotales_exec_script::python::file(path, args.iter().copied());
+    let python = neotales_run_script::python::file(path, args.iter().copied());
     if runtime_resolved(&python, "python") || neotales_exec::find("python", None).is_ok() {
         python
     } else {
-        neotales_exec_script::uv::file(path, args.iter().copied())
+        neotales_run_script::uv::file(path, args.iter().copied())
     }
 }
 
 fn javascript_script(path: &str, args: &[&str]) -> neotales_exec::Command {
-    let bun = neotales_exec_script::bun::file(path, args.iter().copied());
+    let bun = neotales_run_script::bun::file(path, args.iter().copied());
     if runtime_resolved(&bun, "bun") || neotales_exec::find("bun", None).is_ok() {
         bun
     } else {
-        neotales_exec_script::node::file(path, args.iter().copied())
+        neotales_run_script::node::file(path, args.iter().copied())
     }
 }
 
@@ -685,7 +683,7 @@ fn runtime_shebang(
     shell_args: &[&str],
     extras: &[&str],
 ) -> Option<neotales_exec::Command> {
-    use neotales_exec_script::{
+    use neotales_run_script::{
         awk, bash, bun, dart, deno, elixir, fish, groovy, julia, lua, node, nushell, perl, php,
         powershell, pwsh, python, r, racket, ruby, sh, tcl, uv, zsh,
     };
@@ -999,159 +997,29 @@ fn run_script(path: &Path, detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
     if detach && !ctx.skip_detach {
         return reexec_detached(ctx);
     }
+    // Resolve `sudo` once so a PATH-only hit still refuses before the script runs.
+    // The runner owns the stage processes, so it cannot inject `sudo` per stage.
+    let _ = resolve_sudo(ctx)?;
     let text = std::fs::read_to_string(path).map_err(|err| Error::io(path, &err))?;
-    let mut status = 0;
-    let mut first = true;
-    for (idx, line) in text.lines().enumerate() {
-        if first {
-            first = false;
-            if line.starts_with("#!") {
-                continue;
-            }
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let line_no = idx + 1;
-        let expanded = script::expand_templates(line, &ctx.env.utf8)
-            .map_err(|_| Error::at(path, line_no, "unknown template"))?;
-        let graph = match script::parse_script_line(&expanded) {
-            Ok(Some(graph)) => graph,
-            Ok(None) => continue,
-            Err(reason) => return Err(Error::at(path, line_no, &reason)),
-        };
-        status = run_graph(&graph, ctx)?;
-        if status != 0 {
-            return Ok(status);
-        }
-    }
-    Ok(status)
-}
-
-fn run_graph(graph: &Graph, ctx: &Ctx<'_>) -> Result<i32, Error> {
-    let mut status = run_pipeline(&graph.first, ctx)?;
-    for (sep, pipe) in &graph.rest {
-        let go = match sep {
-            script::Sep::And => status == 0,
-            script::Sep::Or => status != 0,
-            script::Sep::Semi => true,
-        };
-        if go {
-            status = run_pipeline(pipe, ctx)?;
-        }
-    }
-    Ok(status)
-}
-
-fn run_pipeline(pipe: &Pipeline, ctx: &Ctx<'_>) -> Result<i32, Error> {
-    if pipe.commands.len() == 1 {
-        let cmd = &pipe.commands[0];
-        if cmd.stdin.is_none() && cmd.stdout.is_none() && cmd.stderr.is_none() {
-            let program = resolve::resolve_program(
-                OsStr::new(&cmd.argv[0]),
-                ctx.finder,
-                ctx.cwd,
-                ctx.trust_on,
-            )?;
-            let args: Vec<OsString> = cmd.argv[1..].iter().map(OsString::from).collect();
-            return exec_path(&program, &args, false, OsStr::new(&cmd.argv[0]), ctx);
-        }
-    }
-    let mut prepared = Vec::new();
-    for cmd in &pipe.commands {
-        if cmd.argv.is_empty() {
-            return Err(Error::new(1, "empty command"));
-        }
-        let program =
-            resolve::resolve_program(OsStr::new(&cmd.argv[0]), ctx.finder, ctx.cwd, ctx.trust_on)?;
-        prepared.push(Prepared {
-            program,
-            args: cmd.argv[1..].iter().map(OsString::from).collect(),
-            stdin: cmd.stdin.clone(),
-            stdout: cmd.stdout.clone(),
-            stderr: cmd.stderr.clone(),
-        });
-    }
-    spawn_pipeline(&prepared, ctx)
-}
-
-struct Prepared {
-    program: PathBuf,
-    args: Vec<OsString>,
-    stdin: Option<String>,
-    stdout: Option<(String, bool)>,
-    stderr: Option<(String, bool)>,
-}
-
-fn spawn_pipeline(cmds: &[Prepared], ctx: &Ctx<'_>) -> Result<i32, Error> {
-    // One resolution for the whole pipeline. Each stage is prefixed; the
-    // script interpreter is not wrapped.
-    let sudo = resolve_sudo(ctx)?;
-    let mut children = Vec::new();
-    let mut previous: Option<std::process::ChildStdout> = None;
-    for (idx, spec) in cmds.iter().enumerate() {
-        let last = idx + 1 == cmds.len();
-        let launched = sudo.as_deref().unwrap_or(spec.program.as_path());
-        let mut cmd = match &sudo {
-            Some(sudo) => {
-                let mut cmd = Command::new(sudo);
-                cmd.arg(&spec.program);
-                cmd.args(&spec.args);
-                cmd
-            }
-            None => {
-                let mut cmd = Command::new(&spec.program);
-                cmd.args(&spec.args);
-                cmd
-            }
-        };
-        apply_child(&mut cmd, ctx);
-        if let Some(out) = previous.take() {
-            if last && spec.stdin.is_some() {
-                drop(out);
-                cmd.stdin(open_read(ctx.cwd, spec.stdin.as_deref().unwrap_or(""))?);
-            } else {
-                cmd.stdin(Stdio::from(out));
-            }
-        } else if let Some(path) = &spec.stdin {
-            cmd.stdin(open_read(ctx.cwd, path)?);
-        }
-        if !last {
-            if spec.stdout.is_some() {
-                kill_children(&mut children);
-                return Err(Error::new(
-                    1,
-                    "stdout redirection is only supported on the last command",
-                ));
-            }
-            cmd.stdout(Stdio::piped());
-        } else if let Some((path, append)) = &spec.stdout {
-            cmd.stdout(open_write(ctx.cwd, path, *append)?);
-        }
-        if let Some((path, append)) = &spec.stderr {
-            cmd.stderr(open_write(ctx.cwd, path, *append)?);
-        }
-        match cmd.spawn() {
-            Ok(mut child) => {
-                previous = if last { None } else { child.stdout.take() };
-                children.push(child);
-            }
-            Err(err) => {
-                kill_children(&mut children);
-                return Err(map_spawn(launched, err));
-            }
-        }
-    }
-    let mut status = 0;
-    for (idx, child) in children.iter_mut().enumerate() {
-        let waited = child
-            .wait()
-            .map_err(|err| Error::new(1, format!("wait: {err}")))?;
-        if idx + 1 == cmds.len() {
-            status = exit_code(waited);
-        }
-    }
-    Ok(status)
+    let source = match text.strip_prefix("#!") {
+        Some(_) => text.find('\n').map_or("", |end| &text[end + 1..]),
+        None => text.as_str(),
+    };
+    let runner = neotales_exec_script::Runner::new()
+        .templates(false)
+        .fail_fast(true)
+        .current_dir(ctx.cwd)
+        .env_clear()
+        .envs(
+            ctx.env
+                .utf8
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
+    let output = runner
+        .run(source)
+        .map_err(|err| Error::new(1, format!("script: {err}")))?;
+    Ok(output.code)
 }
 
 fn spawn(argv: &[OsString], ctx: &Ctx<'_>, detach: bool) -> Result<i32, Error> {
@@ -1302,30 +1170,6 @@ fn listed(program: &Path, original: &OsStr, names: &[String]) -> bool {
             || name.eq_ignore_ascii_case(file)
             || name.eq_ignore_ascii_case(&orig)
     })
-}
-
-fn open_read(cwd: &Path, raw: &str) -> Result<File, Error> {
-    let path = cli::resolve_path(cwd, OsStr::new(raw));
-    File::open(&path).map_err(|err| Error::io(&path, &err))
-}
-
-fn open_write(cwd: &Path, raw: &str, append: bool) -> Result<File, Error> {
-    let path = cli::resolve_path(cwd, OsStr::new(raw));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true);
-    if append {
-        opts.append(true);
-    } else {
-        opts.truncate(true);
-    }
-    opts.open(&path).map_err(|err| Error::io(&path, &err))
-}
-
-fn kill_children(children: &mut [Child]) {
-    for child in children.iter_mut() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
 }
 
 fn map_spawn(program: &Path, err: io::Error) -> Error {
@@ -1616,8 +1460,7 @@ mod tests {
         );
         let ps1 = script_builder(".ps1", "app.ps1", &["-c", "Release"]).unwrap();
         let flags: Vec<String> = ps1
-            .arguments()
-            .iter()
+            .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(flags.iter().any(|arg| arg == "-NoLogo"), "{flags:?}");
@@ -1629,7 +1472,7 @@ mod tests {
         assert!(!flags.iter().any(|arg| arg == "-NoProfile"), "{flags:?}");
 
         let cmd = script_builder(".nu", "app.nu", &[]).unwrap();
-        let program = cmd.program().to_string_lossy();
+        let program = cmd.get_program().to_string_lossy();
         let name = Path::new(program.as_ref())
             .file_name()
             .unwrap()

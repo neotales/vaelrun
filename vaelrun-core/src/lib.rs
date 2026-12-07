@@ -15,7 +15,6 @@ mod error;
 mod resolve;
 mod run;
 pub mod runs;
-mod script;
 mod shebang;
 pub mod task;
 mod template;

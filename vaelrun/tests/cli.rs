@@ -256,7 +256,50 @@ fn vrun_script_and_or_and_pipe() {
 }
 
 #[test]
-fn sudo_prefixes_each_pipeline_stage() {
+fn vrun_script_if_else_runs_without_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    let true_bin = tool("true");
+    let false_bin = tool("false");
+
+    let ok = dir.path().join("ok.vrun");
+    fs::write(
+        &ok,
+        format!("if -n \"hi\" {{\n    {true_bin}\n}} else {{\n    {false_bin}\n}}\n"),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&ok)
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let fail = dir.path().join("fail.vrun");
+    fs::write(
+        &fail,
+        format!("if -n \"\" {{\n    {true_bin}\n}} else {{\n    {false_bin}\n}}\n"),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&fail)
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn sudo_on_a_script_is_resolved_without_prefixing_stages() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
@@ -296,20 +339,20 @@ fn sudo_prefixes_each_pipeline_stage() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let mut logged = String::new();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "hello");
+    assert!(out_file.is_file(), "redirection did not run");
+    let mut prefixed = Vec::new();
     for entry in fs::read_dir(dir.path()).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy();
         if name.starts_with("argv.") {
-            logged.push_str(&fs::read_to_string(&path).unwrap());
+            prefixed.push(fs::read_to_string(&path).unwrap());
         }
     }
-    let lines: Vec<_> = logged.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len(), 3, "{logged}");
-    let sudo_disp = sudo.display().to_string();
-    for line in lines {
-        assert!(line.starts_with(&sudo_disp), "{line}");
-    }
+    assert!(
+        prefixed.is_empty(),
+        "sudo was injected into script stages: {prefixed:?}"
+    );
 }
 
 #[test]
