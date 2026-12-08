@@ -312,7 +312,7 @@ fn vrun_script_if_else_runs_without_templates() {
 #[test]
 fn vrun_script_os_branch_uses_the_host_family() {
     let expected = if cfg!(target_os = "macos") {
-        "macos\n"
+        "darwin\n"
     } else {
         "linux\n"
     };
@@ -322,7 +322,7 @@ fn vrun_script_os_branch_uses_the_host_family() {
     fs::write(
         &script,
         format!(
-            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"macos\" {{\n    {echo} macos\n}} else {{\n    {echo} linux\n}}\n"
+            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"darwin\" {{\n    {echo} darwin\n}} else {{\n    {echo} linux\n}}\n"
         ),
     )
     .unwrap();
@@ -330,6 +330,7 @@ fn vrun_script_os_branch_uses_the_host_family() {
         .arg(&script)
         .env_remove("VAELRUN_CONFIG")
         .env_remove("VAELRUN_OS")
+        .env_remove("OS")
         .output()
         .unwrap();
     assert_eq!(
@@ -349,7 +350,7 @@ fn vrun_script_os_branch_keeps_the_parent_value() {
     fs::write(
         &script,
         format!(
-            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"macos\" {{\n    {echo} macos\n}} else {{\n    {echo} linux\n}}\n"
+            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"darwin\" {{\n    {echo} darwin\n}} else {{\n    {echo} linux\n}}\n"
         ),
     )
     .unwrap();
@@ -357,6 +358,7 @@ fn vrun_script_os_branch_keeps_the_parent_value() {
         .arg(&script)
         .env_remove("VAELRUN_CONFIG")
         .env("VAELRUN_OS", "windows")
+        .env("OS", "Darwin")
         .output()
         .unwrap();
     assert_eq!(
@@ -366,6 +368,83 @@ fn vrun_script_os_branch_keeps_the_parent_value() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "windows\n");
+}
+
+#[test]
+fn vrun_script_os_normalizes_windows_nt_without_rewriting_os() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("os.vrun");
+    fs::write(&script, format!("{echo} \"$VAELRUN_OS\"\n{echo} \"$OS\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("VAELRUN_OS")
+        .env("OS", "Windows_NT")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "windows\nWindows_NT\n"
+    );
+}
+
+#[test]
+fn vrun_script_os_normalizes_darwin_without_rewriting_os() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("os.vrun");
+    fs::write(&script, format!("{echo} \"$VAELRUN_OS\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("VAELRUN_OS")
+        .env("OS", "Darwin")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "darwin\n");
+}
+
+#[test]
+fn vrun_script_os_sets_both_from_the_host_when_absent() {
+    let host = if std::env::consts::OS == "macos" {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("os.vrun");
+    fs::write(&script, format!("{echo} \"$OS\"\n{echo} \"$VAELRUN_OS\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("VAELRUN_OS")
+        .env_remove("OS")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{host}\n{host}\n")
+    );
 }
 
 #[test]

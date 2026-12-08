@@ -1164,31 +1164,66 @@ fn run_script(path: &Path, extras: &[OsString], detach: bool, ctx: &Ctx<'_>) -> 
     Ok(output.code)
 }
 
-/// The host family a `.vrun` script branches on through `VAELRUN_OS`.
+/// The host name a `.vrun` script branches on through `VAELRUN_OS`.
+///
+/// `std::env::consts::OS` is the crate's compile target, so a build for any
+/// Rust target reports that target's name. Apple's target string is `macos`
+/// while the name scripts branch on is `darwin`, so only that one is rewritten;
+/// no other target is substituted.
 fn os_family() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
+    host_name(std::env::consts::OS)
+}
+
+/// Maps a Rust target name to the name scripts use.
+///
+/// Every target string is already the name we want except `macos`, which is
+/// `darwin` here.
+fn host_name(target: &str) -> &str {
+    match target {
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
+/// Normalizes an existing `OS` value for `VAELRUN_OS`.
+///
+/// Known aliases map to the canonical name; anything else is kept lowercased
+/// rather than replaced with the host name.
+fn normalize_os(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    match lower.as_str() {
+        "windows" | "win32" | "windows_nt" => "windows".to_string(),
+        "darwin" | "macos" | "mac" | "osx" => "darwin".to_string(),
+        _ => lower,
     }
 }
 
 /// Child environment for an exec-script runner.
 ///
-/// `VAELRUN_OS` is added when the merged environment does not already carry it,
-/// so a `.vrun` file or exec-script alias can branch on the compile target
-/// without `{{ }}` templates and without overriding a value the caller set.
-fn script_envs<'a>(ctx: &'a Ctx<'_>) -> Vec<(&'a str, &'a str)> {
-    let mut envs: Vec<(&str, &str)> = ctx
+/// `VAELRUN_OS` is the normalized name to branch on. An existing `VAELRUN_OS`
+/// is kept exactly; otherwise it comes from `OS` when set, normalized, and from
+/// the host name when neither is. `OS` itself is never rewritten: a system that
+/// set `OS=Windows_NT` keeps it, and `OS` is only added, set to the host name,
+/// when it is absent.
+fn script_envs(ctx: &Ctx<'_>) -> Vec<(String, String)> {
+    let mut envs: Vec<(String, String)> = ctx
         .env
         .utf8
         .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     if ctx.env.get("VAELRUN_OS").is_none() {
-        envs.push(("VAELRUN_OS", os_family()));
+        let os_name = os_family();
+        match ctx.env.get("OS") {
+            // `OS` exists: normalize its value for `VAELRUN_OS` but leave `OS`.
+            Some(value) => envs.push(("VAELRUN_OS".to_string(), normalize_os(value))),
+            // Neither exists: set both to the host name.
+            None => {
+                let host = os_name.to_string();
+                envs.push(("OS".to_string(), host.clone()));
+                envs.push(("VAELRUN_OS".to_string(), host));
+            }
+        }
     }
     envs
 }
@@ -1612,10 +1647,56 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        HostOs, OpenerChoice, OpenerFacts, choose_opener, help_text, invocation_name, is_builtin,
-        script_builder,
+        HostOs, OpenerChoice, OpenerFacts, choose_opener, help_text, host_name, invocation_name,
+        is_builtin, os_family, script_builder,
     };
     use crate::cli::extension_suffix;
+
+    #[test]
+    fn os_family_is_the_compile_target_with_macos_named_darwin() {
+        assert_eq!(host_name("macos"), "darwin");
+        assert_eq!(host_name(std::env::consts::OS), os_family());
+        assert_eq!(
+            os_family(),
+            if std::env::consts::OS == "macos" {
+                "darwin"
+            } else {
+                std::env::consts::OS
+            }
+        );
+
+        // Every other Rust target string passes through untouched, so this is
+        // not a ladder that collapses unknown targets to `linux`.
+        for target in [
+            "windows",
+            "linux",
+            "freebsd",
+            "netbsd",
+            "openbsd",
+            "dragonfly",
+            "android",
+            "ios",
+            "solaris",
+            "illumos",
+            "aix",
+            "hurd",
+            "haiku",
+            "redox",
+            "fuchsia",
+            "vxworks",
+            "espidf",
+            "horizon",
+            "vita",
+            "emscripten",
+            "wasi",
+            "hermit",
+            "cuda",
+            "none",
+            "plan9",
+        ] {
+            assert_eq!(host_name(target), target, "{target}");
+        }
+    }
 
     #[test]
     fn remaining_script_suffixes_use_exec_script() {
