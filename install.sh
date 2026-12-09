@@ -349,7 +349,7 @@ self_test() {
     VAELRUN_UNBLOCK_LOG=$log
     export VAELRUN_UNBLOCK_LOG
 
-    name="vrun-0.0.0-alpha.2-x86_64-pc-windows-msvc.zip"
+    name="vrun-0.0.0-alpha.3-x86_64-pc-windows-msvc.zip"
     archive="$WORK/$name"
     printf 'this is not an archive\n' >"$archive"
     sums="$WORK/SHA256SUMS.txt"

@@ -312,7 +312,7 @@ function Invoke-SelfTest {
             Add-Content -LiteralPath $script:SelfTestLog -Value $Path
         }
 
-        $name = 'vrun-0.0.0-alpha.2-x86_64-pc-windows-msvc.zip'
+        $name = 'vrun-0.0.0-alpha.3-x86_64-pc-windows-msvc.zip'
         $archive = Join-Path $tmp $name
         Set-Content -LiteralPath $archive -Value 'this is not an archive'
         $sums = Join-Path $tmp 'SHA256SUMS.txt'
