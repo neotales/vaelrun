@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
@@ -99,7 +99,15 @@ pub(crate) fn run(opts: RunOptions) -> Result<i32, Error> {
         return edit(path, &ctx);
     }
     if inv.command.is_empty() {
-        return Err(Error::usage("missing command"));
+        // A pipe with no command is stdin script input. A terminal does not
+        // block: it is still a missing command.
+        if io::stdin().is_terminal() {
+            return Err(Error::usage("missing command"));
+        }
+        if inv.detach {
+            return Err(Error::usage("stdin cannot be detached"));
+        }
+        return run_stdin(&[], &ctx);
     }
     if !inv.force_run
         && let Some(code) = subcommand(&inv, &bin_dirs, &ctx)?
@@ -190,6 +198,14 @@ fn dispatch_inner(
     ctx: &Ctx<'_>,
     follow_alias: bool,
 ) -> Result<i32, Error> {
+    // `-` is stdin, never a file named `-`. Tokens after it are script
+    // arguments, and stdin is read even when it is a terminal.
+    if token == OsStr::new("-") {
+        if detach {
+            return Err(Error::usage("stdin cannot be detached"));
+        }
+        return run_stdin(args, ctx);
+    }
     if cli::is_url(token) && !ctx.config.urls_enabled() {
         return Err(Error::new(1, "URL opening is disabled"));
     }
@@ -410,19 +426,7 @@ fn alias_vrun_path(token: &OsStr, cwd: &Path) -> Option<PathBuf> {
 
 /// Run an alias value that is exec-script source.
 fn run_alias_script(source: &str, args: &[OsString], ctx: &Ctx<'_>) -> Result<i32, Error> {
-    // Resolve `sudo` before the script starts, as a `.vrun` file does.
-    let _ = resolve_sudo(ctx)?;
-    let runner = neotales_exec_script::Runner::new()
-        .templates(false)
-        .fail_fast(true)
-        .current_dir(ctx.cwd)
-        .env_clear()
-        .envs(script_envs(ctx))
-        .args(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
-    let output = runner
-        .run(source)
-        .map_err(|err| Error::new(1, format!("script: {err}")))?;
-    Ok(output.code)
+    run_source(source, args, ctx)
 }
 
 fn may_sniff(suffix: Option<&str>, ctx: &Ctx<'_>) -> bool {
@@ -1186,29 +1190,112 @@ fn is_app_dir(path: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
-fn run_script(path: &Path, extras: &[OsString], detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
-    if detach && !ctx.skip_detach {
-        return reexec_detached(ctx);
+/// Read a script from stdin and run it.
+///
+/// A `#!` line selects the interpreter. A `vrun`/`vaelrun` interpreter runs the
+/// remaining bytes in-process through exec-script, so a stdin shebang never
+/// re-execs vrun. Any other interpreter is written to a temp file and run
+/// through the normal shebang path. Without a shebang the bytes must be UTF-8
+/// text with no NUL, and run as a `.vrun` script.
+fn run_stdin(args: &[OsString], ctx: &Ctx<'_>) -> Result<i32, Error> {
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .read_to_end(&mut bytes)
+        .map_err(|err| Error::new(1, format!("stdin: {err}")))?;
+    if bytes.starts_with(b"#!") {
+        return run_stdin_shebang(&bytes, args, ctx);
     }
-    // Resolve `sudo` once so a PATH-only hit still refuses before the script runs.
-    // The runner owns the stage processes, so it cannot inject `sudo` per stage.
+    if bytes.contains(&0) {
+        return Err(Error::new(1, "stdin is not a script"));
+    }
+    let source = String::from_utf8(bytes).map_err(|_| Error::new(1, "stdin is not a script"))?;
+    run_source(&source, args, ctx)
+}
+
+fn run_stdin_shebang(bytes: &[u8], args: &[OsString], ctx: &Ctx<'_>) -> Result<i32, Error> {
+    let newline = bytes.iter().position(|byte| *byte == b'\n');
+    let line_bytes = newline.map_or(bytes, |end| &bytes[..end]);
+    let line = String::from_utf8_lossy(line_bytes);
+    let shebang =
+        shebang::parse_shebang_line(&line).map_err(|()| Error::new(1, "stdin is not a script"))?;
+    if is_vrun_interpreter(&shebang.interpreter) {
+        let rest = newline.map_or(&[][..], |end| &bytes[end + 1..]);
+        let source =
+            String::from_utf8(rest.to_vec()).map_err(|_| Error::new(1, "stdin is not a script"))?;
+        return run_source(&source, args, ctx);
+    }
+    // The child needs a real path while it runs. The bytes keep the `#!` line,
+    // which is a comment to the interpreter, so the file is the same script.
+    let path = write_stdin_temp(bytes)?;
+    let result = run_shebang(&shebang, &path, args, false, OsStr::new("-"), ctx);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Whether a shebang names the vrun binary itself, with or without `.exe`.
+fn is_vrun_interpreter(interpreter: &str) -> bool {
+    let base = Path::new(interpreter)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(interpreter);
+    let base = base.strip_suffix(".exe").unwrap_or(base);
+    base == "vrun" || base == "vaelrun"
+}
+
+/// Write stdin bytes to a unique file under the OS temp directory.
+fn write_stdin_temp(bytes: &[u8]) -> Result<PathBuf, Error> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir();
+    for _ in 0..16 {
+        let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("vrun-stdin-{}-{serial}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(bytes)
+                    .map_err(|err| Error::io(&path, &err))?;
+                return Ok(path);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(Error::io(&path, &err)),
+        }
+    }
+    Err(Error::new(1, "could not create a stdin temp file"))
+}
+
+/// Run exec-script source with the same settings as a `.vrun` file.
+fn run_source(source: &str, args: &[OsString], ctx: &Ctx<'_>) -> Result<i32, Error> {
+    // Resolve `sudo` before the script starts, as a `.vrun` file does.
     let _ = resolve_sudo(ctx)?;
-    let text = std::fs::read_to_string(path).map_err(|err| Error::io(path, &err))?;
-    let source = match text.strip_prefix("#!") {
-        Some(_) => text.find('\n').map_or("", |end| &text[end + 1..]),
-        None => text.as_str(),
-    };
     let runner = neotales_exec_script::Runner::new()
         .templates(false)
         .fail_fast(true)
         .current_dir(ctx.cwd)
         .env_clear()
         .envs(script_envs(ctx))
-        .args(extras.iter().map(|arg| arg.to_string_lossy().into_owned()));
+        .args(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
     let output = runner
         .run(source)
         .map_err(|err| Error::new(1, format!("script: {err}")))?;
     Ok(output.code)
+}
+
+fn run_script(path: &Path, extras: &[OsString], detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
+    if detach && !ctx.skip_detach {
+        return reexec_detached(ctx);
+    }
+    let text = std::fs::read_to_string(path).map_err(|err| Error::io(path, &err))?;
+    let source = match text.strip_prefix("#!") {
+        Some(_) => text.find('\n').map_or("", |end| &text[end + 1..]),
+        None => text.as_str(),
+    };
+    run_source(source, extras, ctx)
 }
 
 /// The host name a `.vrun` script branches on through `VAELRUN_OS`.
@@ -1667,11 +1754,16 @@ vaelrun {version} — cross-platform run, open, and start
 
 Usage:
   {name} [options] [NAME=value]... [dotenv]... <command> [args]...
+  {name} [options] - [args]...
   {name} [options] open <target>
   {name} [options] start <command> [args]...
   {name} [options] run <command> [args]...
   {name} [options] -e <path>
   {name} complete bash|zsh|fish|pwsh
+
+A `-` command reads a script from stdin. With no command, a pipe does the same
+when stdin is not a terminal. A `#!` line selects the interpreter; without one
+the text is a `.vrun` script.
 
 Options:
   -e, --edit <path>     Open path in $VISUAL, $EDITOR, or vi/notepad
@@ -1880,7 +1972,7 @@ mod tests {
             text.lines()
                 .any(|line| line.trim_start().starts_with("vr "))
         );
-        assert!(!text.contains("vrun"));
+        assert!(!text.contains("vrun "));
 
         assert_eq!(invocation_name(Some(OsStr::new("vr.exe"))), "vr");
         assert_eq!(invocation_name(Some(OsStr::new("VR.EXE"))), "vr");

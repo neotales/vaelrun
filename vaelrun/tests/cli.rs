@@ -1091,7 +1091,7 @@ fn help_uses_the_invoked_name() {
             .any(|line| line.trim_start().starts_with("vr ")),
         "{text}"
     );
-    assert!(!text.contains("vrun"), "{text}");
+    assert!(!text.contains("vrun "), "{text}");
 
     let (code, text) = capture_stdout(|| {
         vaelrun_core::run_with(vaelrun_core::RunOptions {
@@ -1591,4 +1591,97 @@ fn vrun_script_catch_127_echoes_caught_and_build() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "caught\nbuild\n");
+}
+
+/// Run vrun with `stdin` bytes and capture the child's output.
+fn vrun_with_stdin(args: &[&str], stdin: &[u8]) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(vrun())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove("VAELRUN_CONFIG")
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn stdin_with_no_command_runs_the_pipe() {
+    let out = vrun_with_stdin(&[], b"echo from-stdin\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("from-stdin"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn stdin_dash_passes_the_script_arguments() {
+    let out = vrun_with_stdin(&["-", "zz"], b"echo arg-$1\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("arg-zz"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn stdin_shebang_runs_the_named_interpreter() {
+    let script = format!("#!{}\necho shebang-ok\n", tool("sh"));
+    let out = vrun_with_stdin(&[], script.as_bytes());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("shebang-ok"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn stdin_vrun_shebang_runs_in_process_without_recursing() {
+    let out = vrun_with_stdin(&[], b"#!/usr/bin/env vrun\necho vrun-stdin\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("vrun-stdin"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn stdin_binary_is_not_a_script() {
+    let out = vrun_with_stdin(&[], &[0, 1, 2, 3]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("stdin is not a script"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
