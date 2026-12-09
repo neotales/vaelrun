@@ -28,7 +28,7 @@ dotnet build && dotnet test
 
 `cargo build --release -p vaelrun` produces `vrun`.
 
-A `v*` tag builds the six platform binaries and uploads them as workflow artifacts. They are not signed and are not attached to a GitHub Release yet.
+A `v*` tag builds the six platform binaries and publishes them on a GitHub Release with `SHA256SUMS.txt`. They are not signed.
 
 Path hints and script operators are implemented in this crate. It does not vendor Neotales.Exec or neotales-process.
 
