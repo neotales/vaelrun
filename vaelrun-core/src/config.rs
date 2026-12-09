@@ -167,6 +167,11 @@ pub(crate) fn alias_is_script(value: &str) -> bool {
         || value.trim_start().starts_with("if")
 }
 
+/// Suffixes vrun runs as the program itself, so an `[extensions]` mapping for one
+/// of them is ignored. `.exe` is the program on every platform, and `.cmd`/`.bat`
+/// always go to the command interpreter.
+const DIRECT_SUFFIXES: [&str; 3] = [".exe", ".cmd", ".bat"];
+
 pub(crate) fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
     parse_ini(text, path, false)
 }
@@ -268,11 +273,19 @@ fn parse_ini(text: &str, path: &Path, folder: bool) -> Result<Config, Error> {
                 }
                 match section.as_str() {
                     "extensions" => {
+                        let suffix = normalize_suffix(key);
+                        if DIRECT_SUFFIXES.contains(&suffix.as_str()) {
+                            eprintln!(
+                                "{}: warning: [extensions] mapping for {suffix} ignored; \
+                                 {suffix} files run directly",
+                                path.display()
+                            );
+                            continue;
+                        }
                         if value.is_empty() {
                             return Err(Error::at(path, line_no, "empty extension template"));
                         }
-                        cfg.extensions
-                            .insert(normalize_suffix(key), value.to_string());
+                        cfg.extensions.insert(suffix, value.to_string());
                     }
                     "trust" => {
                         if key != "mode" {
@@ -471,6 +484,27 @@ mod tests {
         );
         assert_eq!(cfg.trust, Some(false));
         assert!(cfg.aliases.contains_key("cmd"));
+    }
+
+    #[test]
+    fn direct_suffix_extension_mappings_are_ignored() {
+        let path = Path::new("/tmp/vaelrun-config.ini");
+        let cfg = parse_config(
+            "[extensions]\n.exe = dotnet $s\n.cmd = cmd $s\n.bat = cmd $s\n.text = cat $s\n",
+            path,
+        )
+        .unwrap();
+        for suffix in [".exe", ".cmd", ".bat"] {
+            assert!(
+                !cfg.extensions.contains_key(suffix),
+                "{suffix} must not be stored: {:?}",
+                cfg.extensions
+            );
+        }
+        assert_eq!(
+            cfg.extensions.get(".text").map(String::as_str),
+            Some("cat $s")
+        );
     }
 
     #[test]

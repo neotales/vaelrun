@@ -1440,6 +1440,93 @@ fn folder_alias_to_vrun_path_runs_the_file() {
 }
 
 #[test]
+fn exe_suffix_runs_the_program_not_dotnet() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let exe = dir.path().join("tool.exe");
+    fs::copy(env!("CARGO_BIN_EXE_fixture"), &exe).unwrap();
+    let mut perms = fs::metadata(&exe).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&exe, perms).unwrap();
+    // A mapping for a suffix vrun runs directly is ignored, so this must not
+    // switch the file to `dotnet`.
+    let cfg = dir.path().join("config.ini");
+    fs::write(
+        &cfg,
+        "[extensions]\n.exe = dotnet $s\n.cmd = cmd $s\n.bat = cmd $s\n",
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&exe)
+        .args(["one", "two"])
+        .env("FIXTURE_LOG", &log)
+        .env("VAELRUN_CONFIG", &cfg)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "one\ntwo");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("ignored"), "{err}");
+    assert!(err.contains(".exe"), "{err}");
+}
+
+#[test]
+fn start_on_a_non_executable_image_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("image");
+    // A PE-like sample with NUL bytes reads as a binary, but the mode is not
+    // executable. `start` asked for the program, so it must not open instead.
+    fs::write(&image, b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00").unwrap();
+    let (log, opener) = opener_seam(dir.path());
+    let result = vaelrun_core::run_with(vaelrun_core::RunOptions {
+        opener: Some(opener.into()),
+        args: Some(vec![
+            "vrun".into(),
+            "start".into(),
+            image.as_os_str().to_os_string(),
+        ]),
+        ..Default::default()
+    });
+    let err = result.expect_err("a failed spawn must not report success");
+    assert_ne!(err.code, 0);
+    assert!(err.message.contains("cannot execute"), "{}", err.message);
+    assert!(
+        !log.exists(),
+        "a failed spawn must not fall through to the opener"
+    );
+}
+
+#[test]
+fn absolute_shebang_runs_that_interpreter_without_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("argv");
+    let interp = dir.path().join("node.exe");
+    write_recorder(&interp, &log);
+    let script = dir.path().join("app");
+    fs::write(&script, format!("#!{}\nprint(1)\n", interp.display())).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = fs::read_to_string(&log).unwrap();
+    let mut parts = recorded.trim_end().split(' ');
+    assert_eq!(parts.next(), Some(interp.display().to_string().as_str()));
+    assert_eq!(parts.next(), Some(script.display().to_string().as_str()));
+}
+
+#[test]
 fn folder_alias_runs_indented_if_else_source() {
     let dir = tempfile::tempdir().unwrap();
     let true_bin = tool("true");

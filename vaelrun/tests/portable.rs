@@ -12,7 +12,7 @@ fn fixture() -> &'static str {
     env!("CARGO_BIN_EXE_fixture")
 }
 
-/// A copy with no suffix, so Windows `.exe` is not sent to the dotnet builder.
+/// A copy with no suffix, so the same host program is the command on every platform.
 fn copy_fixture(dir: &Path, name: &str) -> PathBuf {
     let dest = dir.join(name);
     fs::copy(fixture(), &dest).unwrap();

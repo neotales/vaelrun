@@ -280,6 +280,11 @@ fn dispatch_file(
     original: &OsStr,
     ctx: &Ctx<'_>,
 ) -> Result<i32, Error> {
+    if suffix == Some(".exe") {
+        // A `.exe` is the program on every platform. It is never a dotnet file
+        // and is never opened, so a failed spawn is reported as the error it is.
+        return exec_path(path, args, detach, original, ctx);
+    }
     if suffix == Some(".vrun") {
         return run_script(path, args, detach, ctx);
     }
@@ -299,7 +304,9 @@ fn dispatch_file(
     if suffix.is_none() && probed.as_ref().is_some_and(|item| item.binary) {
         let leading_nul = probed.as_ref().is_some_and(|item| item.leading_nul);
         // A +x binary is a program. Spawn it. ENOEXEC is the result, not an open.
-        // EACCES means the file is not executable, so implicit mode may still open it.
+        // EACCES means the file is not executable, so implicit mode may still open
+        // it. `start` and `run` asked for the program, so a failed spawn there is
+        // an error and must not fall through to the opener.
         // macOS posix_spawn can report a rejected image as child status 127, or as
         // success after handing the file to Launch Services. A leading NUL is not an
         // image that ran.
@@ -308,7 +315,7 @@ fn dispatch_file(
                 return Err(Error::cannot_execute(&path.display().to_string()));
             }
             Ok(code) => return Ok(code),
-            Err(err) if denied_execute(&err) && !matches!(mode, Mode::Run) => {}
+            Err(err) if denied_execute(&err) && matches!(mode, Mode::Implicit) => {}
             Err(err) => return Err(err),
         }
     }
@@ -486,6 +493,17 @@ fn run_shebang(
     original: &OsStr,
     ctx: &Ctx<'_>,
 ) -> Result<i32, Error> {
+    // An absolute interpreter that exists is the program. Its bare name is not
+    // trust-checked, and no runtime builder replaces it with `node`, `python`,
+    // or another command.
+    let interp_path = Path::new(&shebang.interpreter);
+    if interp_path.is_absolute() && interp_path.is_file() {
+        let mut argv = vec![interp_path.as_os_str().to_os_string()];
+        argv.extend(shebang.args.iter().map(OsString::from));
+        argv.push(script.as_os_str().to_os_string());
+        argv.extend(args.iter().cloned());
+        return finish(argv, detach, original, ctx);
+    }
     if let Some(name) = runtime_name(&shebang.interpreter) {
         let script_text = script.to_string_lossy();
         let extra = owned_args(args);
@@ -529,7 +547,6 @@ fn is_builtin(suffix: &str) -> bool {
             | ".cs"
             | ".csx"
             | ".dll"
-            | ".exe"
             | ".csproj"
             | ".fsproj"
             | ".vbproj"
@@ -601,7 +618,7 @@ fn script_builder(suffix: &str, path: &str, args: &[&str]) -> Option<neotales_ex
         ".ts" | ".tsx" => neotales_run_script::bun::file(path, args.iter().copied()),
         ".js" | ".mjs" | ".cjs" => javascript_script(path, args),
         ".go" => neotales_run_script::golang::file(path, args.iter().copied()),
-        ".cs" | ".csx" | ".dll" | ".exe" | ".csproj" | ".fsproj" | ".vbproj" => {
+        ".cs" | ".csx" | ".dll" | ".csproj" | ".fsproj" | ".vbproj" => {
             neotales_run_script::dotnet::file(path, args.iter().copied())
         }
         ".py" => python_script(path, args),
@@ -1051,8 +1068,38 @@ fn open_target(
 }
 
 fn spawn_opener(name: &str, target: &OsStr, detach: bool, ctx: &Ctx<'_>) -> Result<i32, Error> {
-    let program = resolve::resolve_lenient(name, ctx.finder, ctx.cwd)?;
-    spawn(&[program.into(), target.to_os_string()], ctx, detach)
+    let result = resolve::resolve_lenient(name, ctx.finder, ctx.cwd)
+        .and_then(|program| spawn(&[program.into(), target.to_os_string()], ctx, detach));
+    explorer_status(name, target, result)
+}
+
+/// Explorer on Windows often exits 1 after it has opened a folder.
+///
+/// A process that started is success, whatever its exit code, so its status is
+/// not vrun's status. A failure to start is reported as a folder that could not
+/// be opened, naming the path rather than a bare 1.
+fn explorer_status(name: &str, target: &OsStr, started: Result<i32, Error>) -> Result<i32, Error> {
+    if !is_explorer(name) {
+        return started;
+    }
+    match started {
+        Ok(_) => Ok(0),
+        Err(err) => Err(Error::new(
+            1,
+            format!(
+                "could not open {}: {}",
+                target.to_string_lossy(),
+                err.message
+            ),
+        )),
+    }
+}
+
+fn is_explorer(name: &str) -> bool {
+    Path::new(name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|file| file.eq_ignore_ascii_case("explorer.exe"))
 }
 
 /// Which platform tool opens a document, directory, or URL.
@@ -1647,10 +1694,11 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        HostOs, OpenerChoice, OpenerFacts, choose_opener, help_text, host_name, invocation_name,
-        is_builtin, os_family, script_builder,
+        HostOs, OpenerChoice, OpenerFacts, choose_opener, explorer_status, help_text, host_name,
+        invocation_name, is_builtin, os_family, script_builder,
     };
     use crate::cli::extension_suffix;
+    use crate::error::Error;
 
     #[test]
     fn os_family_is_the_compile_target_with_macos_named_darwin() {
@@ -1696,6 +1744,65 @@ mod tests {
         ] {
             assert_eq!(host_name(target), target, "{target}");
         }
+    }
+
+    #[test]
+    fn exe_is_not_a_dotnet_command() {
+        assert!(!is_builtin(".exe"), ".exe is not a built-in script suffix");
+        assert!(
+            script_builder(".exe", "tool.exe", &[]).is_none(),
+            ".exe must not build a dotnet command"
+        );
+        for suffix in [".dll", ".cs", ".csx", ".csproj", ".fsproj", ".vbproj"] {
+            let cmd = script_builder(suffix, "app.cs", &[]).unwrap();
+            let program = cmd.get_program().to_string_lossy().to_ascii_lowercase();
+            assert!(program.contains("dotnet"), "{suffix}: {program}");
+        }
+        for suffix in [".bat", ".cmd"] {
+            let cmd = script_builder(suffix, "build.bat", &[]).unwrap();
+            let program = cmd.get_program().to_string_lossy().to_ascii_lowercase();
+            assert!(
+                program.contains("cmd") || program.contains("powershell"),
+                "{suffix}: {program}"
+            );
+            assert!(!program.contains("dotnet"), "{suffix}: {program}");
+        }
+    }
+
+    #[test]
+    fn explorer_started_is_status_zero() {
+        let target = Path::new(r"C:\work\folder");
+        assert_eq!(
+            explorer_status("explorer.exe", target.as_os_str(), Ok(1)).unwrap(),
+            0
+        );
+        assert_eq!(
+            explorer_status("EXPLORER.EXE", target.as_os_str(), Ok(0)).unwrap(),
+            0
+        );
+        // Another opener keeps its own status.
+        assert_eq!(
+            explorer_status("xdg-open", target.as_os_str(), Ok(3)).unwrap(),
+            3
+        );
+
+        let failed = explorer_status(
+            "explorer.exe",
+            target.as_os_str(),
+            Err(Error::not_found("explorer.exe")),
+        )
+        .unwrap_err();
+        assert_eq!(failed.code, 1);
+        assert!(
+            failed.message.contains(r"C:\work\folder"),
+            "{}",
+            failed.message
+        );
+        assert!(
+            failed.message.contains("could not open"),
+            "{}",
+            failed.message
+        );
     }
 
     #[test]
