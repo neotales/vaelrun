@@ -1,0 +1,377 @@
+#Requires -Version 5.1
+# Install vrun from a Vaelrun GitHub Release.
+#
+# Works in Windows PowerShell and in PowerShell 7 on Linux and macOS. Pick the
+# version with VAELRUN_VERSION, or the install directory with
+# VAELRUN_INSTALL_DIR. The archive is downloaded over HTTPS and its SHA-256 is
+# checked before anything is extracted. On Windows the archive and the
+# installed vrun.exe are unblocked only after that check passes.
+
+[CmdletBinding()]
+param(
+    [switch]$Help,
+    [switch]$Check,
+    [switch]$SelfTest
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$script:TargetTriple = $null
+$script:UnblockHook = $null
+$script:SelfTestLog = $null
+
+function Show-Help {
+    @'
+Install vrun from a Vaelrun GitHub Release.
+
+Usage:
+  install.ps1 [-Help] [-Check] [-SelfTest]
+
+Environment:
+  VAELRUN_VERSION      Release to install, with or without the leading "v".
+                       Defaults to the newest release published at
+                       https://vaelrun.dev/latest.txt.
+  VAELRUN_INSTALL_DIR  Directory that receives the binary.
+                       Defaults to %USERPROFILE%\.vaelrun\bin on Windows and
+                       $HOME/.vaelrun/bin elsewhere.
+
+-Help       Show this help.
+-Check      Print the archive this machine would install and exit.
+-SelfTest   Run the local checksum and archive-entry checks. No network.
+'@ | Write-Output
+}
+
+function Test-Windows {
+    if ($null -ne $IsWindows) {
+        return [bool]$IsWindows
+    }
+    return ($env:OS -eq 'Windows_NT')
+}
+
+function Get-Platform {
+    if (Test-Windows) {
+        return 'pc-windows-msvc'
+    }
+    if ($IsMacOS) {
+        return 'apple-darwin'
+    }
+    if ($IsLinux) {
+        return 'unknown-linux-gnu'
+    }
+    throw "unsupported operating system: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
+}
+
+function Get-Target {
+    $platform = Get-Platform
+
+    $machine = $null
+    try {
+        $machine = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    } catch {
+        $machine = $null
+    }
+    if (-not $machine) {
+        $machine = $env:PROCESSOR_ARCHITECTURE
+    }
+
+    switch -Regex ($machine) {
+        '^(X64|Amd64|AMD64)$' {
+            return "x86_64-$platform"
+        }
+        '^(Arm64|ARM64)$' {
+            return "aarch64-$platform"
+        }
+        default {
+            throw "unsupported platform: $platform / $machine"
+        }
+    }
+}
+
+function Get-ArchiveExt([string]$Triple) {
+    if ($Triple -like '*pc-windows-msvc') {
+        return 'zip'
+    }
+    return 'tar.gz'
+}
+
+function ConvertTo-Version([string]$Value) {
+    $version = $Value.Trim()
+    if ($version.StartsWith('v')) {
+        $version = $version.Substring(1)
+    }
+    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$') {
+        throw "not a vaelrun version: $Value"
+    }
+    return $version
+}
+
+function Get-Version {
+    if ($env:VAELRUN_VERSION) {
+        return (ConvertTo-Version $env:VAELRUN_VERSION)
+    }
+    foreach ($url in @(
+            'https://raw.githubusercontent.com/neotales/vaelrun/dev/latest.txt',
+            'https://vaelrun.dev/latest.txt'
+        )) {
+        try {
+            $raw = (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 30).Content
+            return (ConvertTo-Version ([string]$raw))
+        } catch {
+            continue
+        }
+    }
+    throw 'cannot determine the latest version; set VAELRUN_VERSION'
+}
+
+function Get-CheckVersion {
+    if ($env:VAELRUN_VERSION) {
+        return (ConvertTo-Version $env:VAELRUN_VERSION)
+    }
+    $file = Join-Path $PSScriptRoot 'latest.txt'
+    if (Test-Path -LiteralPath $file) {
+        return (ConvertTo-Version (Get-Content -LiteralPath $file -Raw))
+    }
+    throw '-Check needs VAELRUN_VERSION or latest.txt beside install.ps1'
+}
+
+function Save-Https([string]$Url, [string]$Path) {
+    if (-not $Url.StartsWith('https://')) {
+        throw "refusing non-HTTPS URL: $Url"
+    }
+    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -TimeoutSec 300
+}
+
+function Get-ExpectedHash([string]$SumsPath, [string]$Name) {
+    foreach ($line in Get-Content -LiteralPath $SumsPath) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed) {
+            continue
+        }
+        $parts = $trimmed -split '\s+', 2
+        if ($parts.Count -eq 2 -and $parts[1] -eq $Name) {
+            return $parts[0].ToLowerInvariant()
+        }
+    }
+    throw "SHA256SUMS.txt has no entry for $Name"
+}
+
+function Assert-Checksum([string]$Archive, [string]$SumsPath, [string]$Name) {
+    if (-not (Test-Path -LiteralPath $SumsPath)) {
+        throw "checksum file is missing: $SumsPath"
+    }
+    $expected = Get-ExpectedHash $SumsPath $Name
+    $actual = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "checksum mismatch for $Name`: expected $expected, got $actual"
+    }
+}
+
+function Unblock-Path([string]$Path) {
+    if ($script:UnblockHook) {
+        & $script:UnblockHook $Path
+        return
+    }
+    if (-not (Test-Windows)) {
+        return
+    }
+    Unblock-File -LiteralPath $Path
+}
+
+function Assert-ZipEntries([string]$Archive) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName
+            if ([System.IO.Path]::IsPathRooted($name) -or (($name -split '[\\/]') -contains '..')) {
+                throw "unsafe archive entry: $name"
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+function Expand-SafeArchive([string]$Archive, [string]$Dest) {
+    if ($Archive.EndsWith('.zip')) {
+        Assert-ZipEntries $Archive
+        Expand-Archive -LiteralPath $Archive -DestinationPath $Dest -Force
+        return
+    }
+
+    $entries = & tar -tzf $Archive
+    if ($LASTEXITCODE -ne 0) {
+        throw "cannot list archive: $Archive"
+    }
+    foreach ($entry in $entries) {
+        if ($entry.StartsWith('/') -or (($entry -split '/') -contains '..')) {
+            throw "unsafe archive entry: $entry"
+        }
+    }
+    & tar -xzf $Archive -C $Dest
+    if ($LASTEXITCODE -ne 0) {
+        throw "cannot extract archive: $Archive"
+    }
+}
+
+# Verify, then unblock the download, extract, install one binary, unblock it.
+# Nothing is extracted and nothing is unblocked until the checksum matches.
+function Install-Archive([string]$Archive, [string]$SumsPath, [string]$Dest) {
+    $name = Split-Path -Leaf $Archive
+
+    Assert-Checksum $Archive $SumsPath $name
+
+    if ($script:TargetTriple -like '*pc-windows-msvc') {
+        $binary = 'vrun.exe'
+    } else {
+        $binary = 'vrun'
+    }
+
+    Unblock-Path $Archive
+
+    $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("vaelrun-extract-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        Expand-SafeArchive $Archive $stage
+        $source = Join-Path $stage $binary
+        if (-not (Test-Path -LiteralPath $source)) {
+            throw "archive does not contain $binary"
+        }
+        if (-not (Test-Path -LiteralPath $Dest)) {
+            New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $Dest $binary) -Force
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+
+    Unblock-Path (Join-Path $Dest $binary)
+}
+
+function Invoke-Check {
+    $script:TargetTriple = Get-Target
+    $version = Get-CheckVersion
+    $ext = Get-ArchiveExt $script:TargetTriple
+    Write-Output ("{0} vrun-{1}-{0}.{2}" -f $script:TargetTriple, $version, $ext)
+}
+
+function Invoke-SelfTest {
+    $script:TargetTriple = 'x86_64-pc-windows-msvc'
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vaelrun-selftest-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        $log = Join-Path $tmp 'unblock.log'
+        $script:SelfTestLog = $log
+        $script:UnblockHook = {
+            param([string]$Path)
+            Add-Content -LiteralPath $script:SelfTestLog -Value $Path
+        }
+
+        $name = 'vrun-0.0.0-alpha.2-x86_64-pc-windows-msvc.zip'
+        $archive = Join-Path $tmp $name
+        Set-Content -LiteralPath $archive -Value 'this is not an archive'
+        $sums = Join-Path $tmp 'SHA256SUMS.txt'
+        Set-Content -LiteralPath $sums -Value (('0' * 64) + '  ' + $name)
+        $dest = Join-Path $tmp 'installed'
+        New-Item -ItemType Directory -Path $dest | Out-Null
+
+        $accepted = $false
+        try {
+            Install-Archive $archive $sums $dest
+            $accepted = $true
+        } catch {
+            $accepted = $false
+        }
+        if ($accepted) {
+            throw 'self-test: a mismatched checksum was accepted'
+        }
+        if ((Test-Path -LiteralPath $log) -and (Get-Content -LiteralPath $log)) {
+            throw 'self-test: unblock ran before the checksum matched'
+        }
+        if (Test-Path -LiteralPath (Join-Path $dest 'vrun.exe')) {
+            throw 'self-test: a mismatched checksum extracted a binary'
+        }
+
+        $badZip = Join-Path $tmp 'bad.zip'
+        $stream = [System.IO.File]::Open($badZip, [System.IO.FileMode]::Create)
+        try {
+            $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $entry = $zip.CreateEntry('../escape')
+                $writer = New-Object System.IO.StreamWriter($entry.Open())
+                $writer.Write('x')
+                $writer.Dispose()
+            } finally {
+                $zip.Dispose()
+            }
+        } finally {
+            $stream.Dispose()
+        }
+        $rejected = $false
+        try {
+            Assert-ZipEntries $badZip
+        } catch {
+            $rejected = $true
+        }
+        if (-not $rejected) {
+            throw 'self-test: accepted an archive entry outside the extract directory'
+        }
+
+        Write-Output 'install.ps1 self-test passed'
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force
+    }
+}
+
+function Invoke-Install {
+    $version = Get-Version
+
+    if ($env:VAELRUN_INSTALL_DIR) {
+        $dest = $env:VAELRUN_INSTALL_DIR
+    } elseif (Test-Windows) {
+        $dest = Join-Path $env:USERPROFILE '.vaelrun\bin'
+    } else {
+        $dest = Join-Path $HOME '.vaelrun/bin'
+    }
+    if (-not $dest) {
+        throw 'VAELRUN_INSTALL_DIR is empty'
+    }
+
+    $ext = Get-ArchiveExt $script:TargetTriple
+    $asset = "vrun-$version-$($script:TargetTriple).$ext"
+    $release = "https://github.com/neotales/vaelrun/releases/download/v$version"
+
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vaelrun-install-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        Save-Https "$release/$asset" (Join-Path $tmp $asset)
+        Save-Https "$release/SHA256SUMS.txt" (Join-Path $tmp 'SHA256SUMS.txt')
+        Install-Archive (Join-Path $tmp $asset) (Join-Path $tmp 'SHA256SUMS.txt') $dest
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force
+    }
+
+    Write-Output "Installed vrun $version to $dest"
+    Write-Output "Add $dest to PATH to run vrun without the full path."
+}
+
+if ($Help) {
+    Show-Help
+    exit 0
+}
+if ($SelfTest) {
+    Invoke-SelfTest
+    exit 0
+}
+if ($Check) {
+    Invoke-Check
+    exit 0
+}
+
+$script:TargetTriple = Get-Target
+Invoke-Install

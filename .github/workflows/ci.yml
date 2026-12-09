@@ -49,6 +49,48 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude vaelrun-ui --all-targets
 
+      - name: Installer target (bash)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(bash install.sh --check)"
+          printf '%s\n' "$out"
+          triple="${out%% *}"
+          asset="${out#* }"
+          case "$triple" in
+            x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|x86_64-apple-darwin|aarch64-apple-darwin|x86_64-pc-windows-msvc|aarch64-pc-windows-msvc) ;;
+            *) echo "installer selected an unknown triple: $triple" >&2; exit 1 ;;
+          esac
+          case "$asset" in
+            "vrun-0.0.0-alpha.2-${triple}.tar.gz"|"vrun-0.0.0-alpha.2-${triple}.zip") ;;
+            *) echo "installer selected an unexpected asset: $asset" >&2; exit 1 ;;
+          esac
+          bash install.sh --self-test
+
+      - name: Installer target (pwsh)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = & pwsh -NoProfile -File ./install.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Check exited $LASTEXITCODE" }
+          $line = (($out | Out-String).Trim())
+          Write-Output $line
+          $triple, $asset = $line -split ' ', 2
+          $triples = @(
+            'x86_64-unknown-linux-gnu',
+            'aarch64-unknown-linux-gnu',
+            'x86_64-apple-darwin',
+            'aarch64-apple-darwin',
+            'x86_64-pc-windows-msvc',
+            'aarch64-pc-windows-msvc'
+          )
+          if ($triples -notcontains $triple) { throw "installer selected an unknown triple: $triple" }
+          if ($asset -notin @("vrun-0.0.0-alpha.2-$triple.tar.gz", "vrun-0.0.0-alpha.2-$triple.zip")) {
+            throw "installer selected an unexpected asset: $asset"
+          }
+          & pwsh -NoProfile -File ./install.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -SelfTest exited $LASTEXITCODE" }
+
       - name: Release binary
         run: cargo build --release -p vaelrun
 

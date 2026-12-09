@@ -147,3 +147,47 @@ jobs:
           name: SHA256SUMS
           path: dist/SHA256SUMS.txt
           if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: checksums
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          pattern: vrun-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: SHA256SUMS
+          path: dist
+
+      - name: Create the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          count=$(find dist -maxdepth 1 -type f \( -name 'vrun-*.tar.gz' -o -name 'vrun-*.zip' \) | wc -l)
+          if [ "$count" -ne 6 ]; then
+            echo "expected 6 archives, found ${count}" >&2
+            find dist -maxdepth 1 -type f -print >&2
+            exit 1
+          fi
+          test -f dist/SHA256SUMS.txt
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$TAG" \
+            --notes "vrun ${TAG#v} for Linux, macOS, and Windows. Unsigned binaries. Verify the archive against SHA256SUMS.txt before running it." \
+            dist/vrun-*.tar.gz dist/vrun-*.zip dist/SHA256SUMS.txt
+

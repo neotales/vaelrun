@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "env-replace"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "neotales-dotenv",
  "tempfile",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "tempfile",
  "vaelrun-core",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun-core"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "neotales-dotenv",
  "neotales-env",
@@ -3905,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun-ui"
-version = "0.0.0-alpha.1"
+version = "0.0.0-alpha.2"
 dependencies = [
  "libghostty-vt",
  "rune",
