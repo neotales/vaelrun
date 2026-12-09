@@ -1566,3 +1566,29 @@ fn folder_alias_runs_indented_if_else_source() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn vrun_script_catch_127_echoes_caught_and_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("catch.vrun");
+    fs::write(
+        &script,
+        format!(
+            "try {{\n    missing-cmd-xyz\n}} catch 127 {{\n    {echo} caught\n}}\nswitch (\"build\") {{\ncase \"build\":\n    {echo} build\n    break\ndefault:\n    {echo} no\n}}\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "caught\nbuild\n");
+}
