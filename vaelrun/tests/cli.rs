@@ -448,6 +448,230 @@ fn vrun_script_os_sets_both_from_the_host_when_absent() {
 }
 
 #[test]
+fn vrun_script_arch_normalizes_aarch64_for_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("arch.vrun");
+    fs::write(
+        &script,
+        format!("{echo} \"$VAELRUN_ARCH\"\n{echo} \"$ARCH\"\n"),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("VAELRUN_ARCH", "aarch64")
+        .env_remove("ARCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "arm64\narm64\n");
+}
+
+#[test]
+fn vrun_script_arch_fills_vaelrun_arch_without_rewriting_arch() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("arch.vrun");
+    fs::write(
+        &script,
+        format!("{echo} \"$VAELRUN_ARCH\"\n{echo} \"$ARCH\"\n"),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("VAELRUN_ARCH")
+        .env("ARCH", "x86_64")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "amd64\nx86_64\n");
+}
+
+#[test]
+fn vrun_script_arch_sets_both_from_the_host_when_absent() {
+    let host = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "x86" => "amd32",
+        "aarch64" => "arm64",
+        "arm" => "arm32",
+        other => other,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("arch.vrun");
+    fs::write(
+        &script,
+        format!("{echo} \"$ARCH\"\n{echo} \"$VAELRUN_ARCH\"\n"),
+    )
+    .unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("ARCH")
+        .env_remove("VAELRUN_ARCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{host}\n{host}\n")
+    );
+}
+
+#[test]
+fn vrun_script_arch_lowercases_the_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("arch.vrun");
+    fs::write(&script, format!("{echo} \"$VAELRUN_ARCH\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("VAELRUN_ARCH", "ARM64")
+        .env_remove("ARCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "arm64\n");
+}
+
+fn install_sh() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../install.sh")
+}
+
+#[test]
+fn install_sh_check_uses_arch_with_aarch64() {
+    let out = Command::new(tool("bash"))
+        .arg(install_sh())
+        .arg("--check")
+        .env("VAELRUN_VERSION", "0.0.0-alpha.2")
+        .env("ARCH", "arm64")
+        .env_remove("VAELRUN_ARCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("aarch64"), "{text}");
+}
+
+#[test]
+fn install_sh_check_rejects_arch_amd32() {
+    let out = Command::new(tool("bash"))
+        .arg(install_sh())
+        .arg("--check")
+        .env("VAELRUN_VERSION", "0.0.0-alpha.2")
+        .env("ARCH", "amd32")
+        .env_remove("VAELRUN_ARCH")
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("amd32"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vrun_script_xdg_defaults_config_home_under_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("xdg.vrun");
+    fs::write(&script, format!("{echo} \"$XDG_CONFIG_HOME\"\n")).unwrap();
+    let home = dir.path().join("home");
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{}/.config\n", home.display())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vrun_script_xdg_keeps_an_existing_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("xdg.vrun");
+    fs::write(&script, format!("{echo} \"$XDG_CONFIG_HOME\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("XDG_CONFIG_HOME", "/keep")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "/keep\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vrun_script_xdg_sets_data_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("xdg.vrun");
+    fs::write(&script, format!("{echo} \"$XDG_DATA_DIRS\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env_remove("XDG_DATA_DIRS")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "/usr/local/share:/usr/share\n"
+    );
+}
+
+#[test]
 fn sudo_on_a_script_is_resolved_without_prefixing_stages() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");

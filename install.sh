@@ -40,6 +40,10 @@ Environment:
                        https://vaelrun.dev/latest.txt.
   VAELRUN_INSTALL_DIR  Directory that receives the binary.
                        Defaults to $HOME/.vaelrun/bin.
+  ARCH                 CPU name to install for. Takes precedence over
+                       VAELRUN_ARCH and the machine detection, and is
+                       normalized (x86_64 to amd64, aarch64 to arm64, ...).
+  VAELRUN_ARCH         CPU name used when ARCH is unset.
 
 --help       Show this help.
 --check      Print the archive this machine would install and exit.
@@ -47,9 +51,25 @@ Environment:
 EOF
 }
 
+# Lowercase and map a CPU name to the four canonical names. The same table
+# lives in vrun and install.ps1.
+normalize_arch() {
+    local value
+    value=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    case "$value" in
+        amd64 | x86_64 | x64) printf 'amd64' ;;
+        amd32 | x86 | i386 | i486 | i586 | i686 | ia32) printf 'amd32' ;;
+        arm64 | aarch64 | arm64ec) printf 'arm64' ;;
+        arm32 | arm | armv6 | armv6l | armv7 | armv7l | armhf) printf 'arm32' ;;
+        *) printf '%s' "$value" ;;
+    esac
+}
+
 # Map the host to one of the six release triples. An unknown pair is an error.
+# ARCH wins over VAELRUN_ARCH, which wins over the machine detection; the name
+# is normalized before the release CPU is chosen.
 detect_target() {
-    local system machine platform cpu
+    local system machine platform raw cpu
     system=$(uname -s)
     machine=$(uname -m)
     case "$system" in
@@ -69,15 +89,19 @@ detect_target() {
             die "unsupported operating system: $system ($machine)"
             ;;
     esac
-    case "$machine" in
-        x86_64 | amd64 | AMD64)
-            cpu=x86_64
-            ;;
-        aarch64 | arm64 | ARM64)
-            cpu=aarch64
-            ;;
+    if [ -n "${ARCH:-}" ]; then
+        raw=$ARCH
+    elif [ -n "${VAELRUN_ARCH:-}" ]; then
+        raw=$VAELRUN_ARCH
+    else
+        raw=$machine
+    fi
+    cpu=$(normalize_arch "$raw")
+    case "$cpu" in
+        amd64) cpu=x86_64 ;;
+        arm64) cpu=aarch64 ;;
         *)
-            die "unsupported platform: $system $machine"
+            die "unsupported platform: $system $cpu"
             ;;
     esac
     TARGET_TRIPLE="$cpu-$platform"

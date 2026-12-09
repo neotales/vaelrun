@@ -6,7 +6,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use crate::RunOptions;
 use crate::cli::{self, Invocation};
 use crate::config::{self, Config, HostOs};
-use crate::dotenv::{self, EnvMap};
+use crate::dotenv::{self, EnvMap, keys_equal};
 use crate::error::Error;
 use crate::resolve::{self, Finder};
 use crate::shebang::{self, Shebang};
@@ -1332,6 +1332,23 @@ fn normalize_os(value: &str) -> String {
     }
 }
 
+/// Normalizes a CPU name for `VAELRUN_ARCH` and both installers.
+///
+/// The four canonical names are `amd64`, `amd32`, `arm64` and `arm32`. Every
+/// listed alias maps to one of them; anything else is kept lowercased rather
+/// than replaced with the host name. `install.sh` and `install.ps1` carry the
+/// same table, so the installer and the script agree on what is supported.
+fn normalize_arch(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    match lower.as_str() {
+        "amd64" | "x86_64" | "x64" => "amd64".to_string(),
+        "amd32" | "x86" | "i386" | "i486" | "i586" | "i686" | "ia32" => "amd32".to_string(),
+        "arm64" | "aarch64" | "arm64ec" => "arm64".to_string(),
+        "arm32" | "arm" | "armv6" | "armv6l" | "armv7" | "armv7l" | "armhf" => "arm32".to_string(),
+        _ => lower,
+    }
+}
+
 /// Child environment for an exec-script runner.
 ///
 /// `VAELRUN_OS` is the normalized name to branch on. An existing `VAELRUN_OS`
@@ -1339,6 +1356,14 @@ fn normalize_os(value: &str) -> String {
 /// the host name when neither is. `OS` itself is never rewritten: a system that
 /// set `OS=Windows_NT` keeps it, and `OS` is only added, set to the host name,
 /// when it is absent.
+///
+/// `VAELRUN_ARCH` is the same idea for the CPU: an existing value is replaced
+/// by its normalized form, otherwise it comes from `ARCH`, and from the host
+/// when neither is set. `ARCH` is only added — set to the normalized value —
+/// when it is absent, so a system that set `ARCH=x86_64` keeps that spelling.
+///
+/// The `XDG_*` defaults are filled in last, only where the environment has no
+/// non-empty value.
 fn script_envs(ctx: &Ctx<'_>) -> Vec<(String, String)> {
     let mut envs: Vec<(String, String)> = ctx
         .env
@@ -1359,7 +1384,132 @@ fn script_envs(ctx: &Ctx<'_>) -> Vec<(String, String)> {
             }
         }
     }
+
+    match (ctx.env.get("VAELRUN_ARCH"), ctx.env.get("ARCH")) {
+        // `VAELRUN_ARCH` exists: normalize it in place. `ARCH` is only filled
+        // when absent, and is never normalized, so its spelling survives.
+        (Some(value), _) => {
+            let normalized = normalize_arch(value);
+            place(&mut envs, "VAELRUN_ARCH", normalized.clone());
+            if ctx.env.get("ARCH").is_none() {
+                envs.push(("ARCH".to_string(), normalized));
+            }
+        }
+        // Only `ARCH` exists: derive `VAELRUN_ARCH` and leave `ARCH` alone.
+        (None, Some(value)) => {
+            envs.push(("VAELRUN_ARCH".to_string(), normalize_arch(value)));
+        }
+        // Neither exists: set both from the compile-time host.
+        (None, None) => {
+            let host = normalize_arch(std::env::consts::ARCH);
+            envs.push(("ARCH".to_string(), host.clone()));
+            envs.push(("VAELRUN_ARCH".to_string(), host));
+        }
+    }
+
+    apply_xdg_defaults(&mut envs);
     envs
+}
+
+/// Fills the `XDG_*` names a script expects, without replacing a value the
+/// environment already provides.
+///
+/// The host operating system decides the layout, not `VAELRUN_OS`: a script
+/// that forces a family name still gets the real host's directories. A name
+/// whose inputs are absent is skipped rather than guessed, and no directory is
+/// created.
+fn apply_xdg_defaults(envs: &mut Vec<(String, String)>) {
+    let home = env_value(envs, "HOME").or_else(|| env_value(envs, "USERPROFILE"));
+    match std::env::consts::OS {
+        "linux" => {
+            if let Some(home) = &home {
+                set_default(envs, "XDG_CONFIG_HOME", format!("{home}/.config"));
+                set_default(envs, "XDG_DATA_HOME", format!("{home}/.local/share"));
+                set_default(envs, "XDG_STATE_HOME", format!("{home}/.local/state"));
+                set_default(envs, "XDG_CACHE_HOME", format!("{home}/.cache"));
+            }
+            set_default(envs, "XDG_CONFIG_DIRS", "/etc/xdg".to_string());
+            set_default(
+                envs,
+                "XDG_DATA_DIRS",
+                "/usr/local/share:/usr/share".to_string(),
+            );
+            if let Some(uid) = env_value(envs, "UID") {
+                set_default(envs, "XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
+            }
+        }
+        "macos" => {
+            if let Some(home) = &home {
+                let support = format!("{home}/Library/Application Support");
+                set_default(envs, "XDG_CONFIG_HOME", support.clone());
+                set_default(envs, "XDG_DATA_HOME", support.clone());
+                set_default(envs, "XDG_STATE_HOME", support);
+                set_default(envs, "XDG_CACHE_HOME", format!("{home}/Library/Caches"));
+            }
+            let support = "/Library/Application Support".to_string();
+            set_default(envs, "XDG_CONFIG_DIRS", support.clone());
+            set_default(envs, "XDG_DATA_DIRS", support);
+            let runtime = env_value(envs, "TMPDIR").unwrap_or_else(|| "/tmp".to_string());
+            set_default(envs, "XDG_RUNTIME_DIR", runtime);
+        }
+        "windows" => {
+            let config_home = env_value(envs, "APPDATA").or_else(|| {
+                home.as_ref()
+                    .map(|home| format!("{home}\\AppData\\Roaming"))
+            });
+            if let Some(value) = config_home {
+                set_default(envs, "XDG_CONFIG_HOME", value);
+            }
+            let data_home = env_value(envs, "LOCALAPPDATA")
+                .or_else(|| home.as_ref().map(|home| format!("{home}\\AppData\\Local")));
+            if let Some(value) = &data_home {
+                set_default(envs, "XDG_DATA_HOME", value.clone());
+                set_default(envs, "XDG_STATE_HOME", value.clone());
+                set_default(envs, "XDG_CACHE_HOME", value.clone());
+            }
+            let config_dirs =
+                env_value(envs, "PROGRAMDATA").unwrap_or_else(|| "C:\\ProgramData".to_string());
+            set_default(envs, "XDG_CONFIG_DIRS", config_dirs.clone());
+            set_default(envs, "XDG_DATA_DIRS", config_dirs);
+            let runtime = env_value(envs, "TEMP")
+                .or_else(|| env_value(envs, "TMP"))
+                .or_else(|| {
+                    home.as_ref()
+                        .map(|home| format!("{home}\\AppData\\Local\\Temp"))
+                });
+            if let Some(value) = runtime {
+                set_default(envs, "XDG_RUNTIME_DIR", value);
+            }
+        }
+        // Other hosts get no invented layout.
+        _ => {}
+    }
+}
+
+/// The non-empty value of `key`, matched the way the platform matches names.
+fn env_value(envs: &[(String, String)], key: &str) -> Option<String> {
+    envs.iter()
+        .find(|(existing, value)| keys_equal(existing, key) && !value.is_empty())
+        .map(|(_, value)| value.clone())
+}
+
+/// Sets `key` only while the environment has no non-empty value for it.
+fn set_default(envs: &mut Vec<(String, String)>, key: &str, value: String) {
+    if env_value(envs, key).is_some() {
+        return;
+    }
+    place(envs, key, value);
+}
+
+/// Replaces the value of an existing `key`, or appends the pair.
+fn place(envs: &mut Vec<(String, String)>, key: &str, value: String) {
+    match envs
+        .iter_mut()
+        .find(|(existing, _)| keys_equal(existing, key))
+    {
+        Some((_, existing)) => *existing = value,
+        None => envs.push((key.to_string(), value)),
+    }
 }
 
 fn spawn(argv: &[OsString], ctx: &Ctx<'_>, detach: bool) -> Result<i32, Error> {
@@ -1787,7 +1937,7 @@ mod tests {
 
     use super::{
         HostOs, OpenerChoice, OpenerFacts, choose_opener, explorer_status, help_text, host_name,
-        invocation_name, is_builtin, os_family, script_builder,
+        invocation_name, is_builtin, normalize_arch, os_family, script_builder,
     };
     use crate::cli::extension_suffix;
     use crate::error::Error;
@@ -1836,6 +1986,32 @@ mod tests {
         ] {
             assert_eq!(host_name(target), target, "{target}");
         }
+    }
+
+    #[test]
+    fn normalize_arch_covers_the_alias_table() {
+        // A private helper with real branching; the CLI tests can only reach
+        // one name at a time, so the whole table is pinned here.
+        for alias in ["amd64", "x86_64", "x64", "AMD64", "X86_64", "X64"] {
+            assert_eq!(normalize_arch(alias), "amd64", "{alias}");
+        }
+        for alias in [
+            "amd32", "x86", "i386", "i486", "i586", "i686", "ia32", "I686",
+        ] {
+            assert_eq!(normalize_arch(alias), "amd32", "{alias}");
+        }
+        for alias in ["arm64", "aarch64", "arm64ec", "AARCH64", "Arm64EC"] {
+            assert_eq!(normalize_arch(alias), "arm64", "{alias}");
+        }
+        for alias in [
+            "arm32", "arm", "armv6", "armv6l", "armv7", "armv7l", "armhf", "ARMV7L",
+        ] {
+            assert_eq!(normalize_arch(alias), "arm32", "{alias}");
+        }
+        // Anything else is kept, lowercased, and not replaced with the host.
+        assert_eq!(normalize_arch("riscv64"), "riscv64");
+        assert_eq!(normalize_arch("RISCV64"), "riscv64");
+        assert_eq!(normalize_arch("loongarch64"), "loongarch64");
     }
 
     #[test]

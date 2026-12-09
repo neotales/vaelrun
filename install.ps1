@@ -36,6 +36,10 @@ Environment:
   VAELRUN_INSTALL_DIR  Directory that receives the binary.
                        Defaults to %USERPROFILE%\.vaelrun\bin on Windows and
                        $HOME/.vaelrun/bin elsewhere.
+  ARCH                 CPU name to install for. Takes precedence over
+                       VAELRUN_ARCH and the machine detection, and is
+                       normalized (x86_64 to amd64, aarch64 to arm64, ...).
+  VAELRUN_ARCH         CPU name used when ARCH is unset.
 
 -Help       Show this help.
 -Check      Print the archive this machine would install and exit.
@@ -63,28 +67,63 @@ function Get-Platform {
     throw "unsupported operating system: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
 }
 
+# Lowercase and map a CPU name to the four canonical names. The same table
+# lives in vrun and install.sh.
+function Get-NormalizedArch([string]$Value) {
+    switch ($Value.ToLowerInvariant()) {
+        'amd64' { return 'amd64' }
+        'x86_64' { return 'amd64' }
+        'x64' { return 'amd64' }
+        'amd32' { return 'amd32' }
+        'x86' { return 'amd32' }
+        'i386' { return 'amd32' }
+        'i486' { return 'amd32' }
+        'i586' { return 'amd32' }
+        'i686' { return 'amd32' }
+        'ia32' { return 'amd32' }
+        'arm64' { return 'arm64' }
+        'aarch64' { return 'arm64' }
+        'arm64ec' { return 'arm64' }
+        'arm32' { return 'arm32' }
+        'arm' { return 'arm32' }
+        'armv6' { return 'arm32' }
+        'armv6l' { return 'arm32' }
+        'armv7' { return 'arm32' }
+        'armv7l' { return 'arm32' }
+        'armhf' { return 'arm32' }
+        default { return $Value.ToLowerInvariant() }
+    }
+}
+
 function Get-Target {
     $platform = Get-Platform
 
-    $machine = $null
-    try {
-        $machine = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
-    } catch {
-        $machine = $null
+    # ARCH wins over VAELRUN_ARCH, which wins over the machine detection.
+    $raw = $env:ARCH
+    if (-not $raw) {
+        $raw = $env:VAELRUN_ARCH
     }
-    if (-not $machine) {
-        $machine = $env:PROCESSOR_ARCHITECTURE
+    if (-not $raw) {
+        try {
+            $raw = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+        } catch {
+            $raw = $null
+        }
+    }
+    if (-not $raw) {
+        $raw = $env:PROCESSOR_ARCHITECTURE
     }
 
-    switch -Regex ($machine) {
-        '^(X64|Amd64|AMD64)$' {
-            return "x86_64-$platform"
-        }
-        '^(Arm64|ARM64)$' {
-            return "aarch64-$platform"
-        }
+    $arch = $raw
+    if ($raw) {
+        $arch = Get-NormalizedArch $raw
+    }
+
+    switch ($arch) {
+        'amd64' { return "x86_64-$platform" }
+        'arm64' { return "aarch64-$platform" }
         default {
-            throw "unsupported platform: $platform / $machine"
+            throw "unsupported platform: $platform / $arch"
         }
     }
 }

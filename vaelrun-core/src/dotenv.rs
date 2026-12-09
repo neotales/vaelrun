@@ -254,7 +254,7 @@ fn doc_get<'a>(document: &'a Document, key: &str) -> Option<&'a str> {
         .and_then(|existing| document.get(existing))
 }
 
-fn keys_equal(left: &str, right: &str) -> bool {
+pub(crate) fn keys_equal(left: &str, right: &str) -> bool {
     match Platform::host() {
         Platform::Unix => left == right,
         Platform::Windows => left.eq_ignore_ascii_case(right),
