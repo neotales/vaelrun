@@ -62,7 +62,7 @@ jobs:
             *) echo "installer selected an unknown triple: $triple" >&2; exit 1 ;;
           esac
           case "$asset" in
-            "vrun-0.0.0-alpha.3-${triple}.tar.gz"|"vrun-0.0.0-alpha.3-${triple}.zip") ;;
+            "vrun-0.0.0-alpha.4-${triple}.tar.gz"|"vrun-0.0.0-alpha.4-${triple}.zip") ;;
             *) echo "installer selected an unexpected asset: $asset" >&2; exit 1 ;;
           esac
           bash install.sh --self-test
@@ -85,7 +85,7 @@ jobs:
             'aarch64-pc-windows-msvc'
           )
           if ($triples -notcontains $triple) { throw "installer selected an unknown triple: $triple" }
-          if ($asset -notin @("vrun-0.0.0-alpha.3-$triple.tar.gz", "vrun-0.0.0-alpha.3-$triple.zip")) {
+          if ($asset -notin @("vrun-0.0.0-alpha.4-$triple.tar.gz", "vrun-0.0.0-alpha.4-$triple.zip")) {
             throw "installer selected an unexpected asset: $asset"
           }
           & pwsh -NoProfile -File ./install.ps1 -SelfTest

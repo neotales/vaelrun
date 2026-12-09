@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "env-replace"
-version = "0.0.0-alpha.3"
+version = "0.0.0-alpha.4"
 dependencies = [
  "neotales-dotenv",
  "tempfile",
@@ -1811,9 +1811,9 @@ dependencies = [
 
 [[package]]
 name = "neotales-exec"
-version = "0.0.0-alpha.5"
+version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a75ae171b8965b8ff5029ce119086b002b3caf7b51071d3f9ad63acc28e1e70"
+checksum = "46279875af1fbf8098fed85b441ef5074cc3d52d8c500ba6ab3a2047f668dc09"
 dependencies = [
  "neotales-args",
  "process-wrap",
@@ -1821,9 +1821,9 @@ dependencies = [
 
 [[package]]
 name = "neotales-exec-script"
-version = "0.0.0-alpha.5"
+version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ed604df1125ce2e46008e23496a1f6466c35ea0a5d673a34039acc0c7080713"
+checksum = "0fd03f81e62151add03c18ae15f791276dc54a1ca93af9f05c6203880617b9c9"
 dependencies = [
  "neotales-args",
  "neotales-dotenv",
@@ -1841,9 +1841,9 @@ checksum = "9a08406b6043f4ecea269cd4ef3e7e59a303cf7b0bb9a9d0d08ef9a5ae5187ee"
 
 [[package]]
 name = "neotales-run-script"
-version = "0.0.0-alpha.5"
+version = "0.0.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8f316191f73d6145b4c330ca56ca09762332bd58ff5fa570f7db1c5d7f3fbfd"
+checksum = "0b1b0ccb336cbee299529003d4e605afb7723aff70cbe844a7a69f8138de4464"
 dependencies = [
  "getrandom",
  "neotales-exec",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun"
-version = "0.0.0-alpha.3"
+version = "0.0.0-alpha.4"
 dependencies = [
  "tempfile",
  "vaelrun-core",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun-core"
-version = "0.0.0-alpha.3"
+version = "0.0.0-alpha.4"
 dependencies = [
  "neotales-dotenv",
  "neotales-env",
@@ -3905,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun-ui"
-version = "0.0.0-alpha.3"
+version = "0.0.0-alpha.4"
 dependencies = [
  "libghostty-vt",
  "rune",

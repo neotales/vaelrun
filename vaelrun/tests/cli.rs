@@ -267,6 +267,34 @@ fn vrun_script_and_or_and_pipe() {
 }
 
 #[test]
+fn which_miss_names_the_program() {
+    // `which` is the script runner's own builtin, so an empty PATH exercises
+    // the miss without needing a system `which` binary to be absent.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("which.vrun");
+    fs::write(&script, "which missing-which-name\n").unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("which: no missing-which-name in ("), "{err}");
+}
+
+#[test]
 fn vrun_script_if_else_runs_without_templates() {
     let dir = tempfile::tempdir().unwrap();
     let true_bin = tool("true");
@@ -566,7 +594,7 @@ fn install_sh_check_uses_arch_with_aarch64() {
     let out = Command::new(tool("bash"))
         .arg(install_sh())
         .arg("--check")
-        .env("VAELRUN_VERSION", "0.0.0-alpha.3")
+        .env("VAELRUN_VERSION", "0.0.0-alpha.4")
         .env("ARCH", "arm64")
         .env_remove("VAELRUN_ARCH")
         .output()
@@ -586,7 +614,7 @@ fn install_sh_check_rejects_arch_amd32() {
     let out = Command::new(tool("bash"))
         .arg(install_sh())
         .arg("--check")
-        .env("VAELRUN_VERSION", "0.0.0-alpha.3")
+        .env("VAELRUN_VERSION", "0.0.0-alpha.4")
         .env("ARCH", "amd32")
         .env_remove("VAELRUN_ARCH")
         .output()
