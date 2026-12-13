@@ -21,7 +21,8 @@ const PYTHON: &str = "import sys\nopen(sys.argv[1], 'w').write('from-python')\n"
 const NODE: &str =
     "#!/usr/bin/env node\nrequire('fs').writeFileSync(process.argv[2], 'from-node')\n";
 const BUN: &str = "require('fs').writeFileSync(process.argv[2], 'from-bun')\n";
-const DENO: &str = "#!/usr/bin/env deno\nDeno.writeTextFileSync(Deno.args[0], 'from-deno')\n";
+const DENO: &str =
+    "#!/usr/bin/env -S deno --allow-write\nDeno.writeTextFileSync(Deno.args[0], 'from-deno')\n";
 const GO: &str = r#"package main
 
 import "os"

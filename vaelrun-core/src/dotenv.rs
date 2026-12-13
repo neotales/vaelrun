@@ -30,7 +30,7 @@ impl EnvMap {
             .map(|(_, value)| value.as_str())
     }
 
-    fn from_document(document: &Document, non_utf8: Vec<(OsString, OsString)>) -> Self {
+    fn from_document(document: &Document, passthrough: Vec<(OsString, OsString)>) -> Self {
         let mut pairs = Vec::new();
         let mut utf8 = HashMap::new();
         for key in document.keys() {
@@ -43,7 +43,7 @@ impl EnvMap {
             pairs.push((OsString::from(key), OsString::from(value)));
             utf8.insert(key.to_string(), value.to_string());
         }
-        for (key, value) in non_utf8 {
+        for (key, value) in passthrough {
             if !pairs.iter().any(|(existing, _)| existing == &key) {
                 pairs.push((key, value));
             }
@@ -79,6 +79,10 @@ pub(crate) struct Injector<'a> {
 /// Dotenv values stay literal. Parent values stay as the shell left them. Only
 /// command-line assignments are expanded, after the injector returns, against
 /// values already inserted. A key only the injector added is not expanded.
+///
+/// Parent entries that are not UTF-8, or whose key is not a valid dotenv key
+/// (for example Windows per-drive keys such as `=D:`), are passed through to
+/// the child unchanged instead of failing the run.
 pub(crate) fn build_env(
     parent: &[(OsString, OsString)],
     dotenv_files: &[PathBuf],
@@ -89,17 +93,21 @@ pub(crate) fn build_env(
 ) -> Result<EnvMap, Error> {
     let mut document = Document::new();
     let mut inline_keys: HashSet<String> = HashSet::new();
-    let mut non_utf8 = Vec::new();
+    // Parent entries kept out of the document (non-UTF-8, or a key that is not
+    // a valid dotenv key) and passed through to the child unchanged.
+    let mut passthrough = Vec::new();
 
     for (key, value) in parent {
         if key.to_str() == Some("VAELRUN_DETACHED") {
             continue;
         }
-        let (Some(key), Some(value)) = (key.to_str(), value.to_str()) else {
-            non_utf8.push((key.clone(), value.clone()));
+        let (Some(key_str), Some(value_str)) = (key.to_str(), value.to_str()) else {
+            passthrough.push((key.clone(), value.clone()));
             continue;
         };
-        put(&mut document, key, value, None)?;
+        if put(&mut document, key_str, value_str, None).is_err() {
+            passthrough.push((key.clone(), value.clone()));
+        }
     }
     for path in dotenv_files {
         let text = fs::read_to_string(path).map_err(|err| Error::io(path, &err))?;
@@ -158,7 +166,7 @@ pub(crate) fn build_env(
     }
 
     let expanded = expand(&document, &inline_keys)?;
-    Ok(EnvMap::from_document(&expanded, non_utf8))
+    Ok(EnvMap::from_document(&expanded, passthrough))
 }
 
 /// Expand command-line assignments against values already inserted.
@@ -395,5 +403,26 @@ mod tests {
         assert_eq!(env.get("INLINE_DOUBLE"), Some("\"quoted"));
         // Expansion can produce a leading quote under an inherited style.
         assert_eq!(env.get("EXPANDED"), Some("'x"));
+    }
+
+    #[test]
+    fn non_dotenv_parent_keys_pass_through() {
+        let dir = tempfile::tempdir().unwrap();
+        // Windows per-drive CWD keys (`=D:`) are not valid dotenv keys.
+        let parent: Vec<(OsString, OsString)> = [
+            (OsString::from("=D:"), OsString::from(r"D:\work")),
+            (OsString::from("NORMAL"), OsString::from("ok")),
+        ]
+        .into_iter()
+        .collect();
+        let env = build_env(&parent, &[], &[], &[], dir.path(), None).unwrap();
+        assert_eq!(env.get("NORMAL"), Some("ok"));
+        assert!(
+            env.pairs
+                .iter()
+                .any(|(key, value)| key == "=D:" && value == r"D:\work"),
+            "=D: must be preserved in pairs: {:?}",
+            env.pairs
+        );
     }
 }
