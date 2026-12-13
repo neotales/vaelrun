@@ -291,7 +291,7 @@ fn which_miss_names_the_program() {
         String::from_utf8_lossy(&out.stdout)
     );
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("which: no missing-which-name in ("), "{err}");
+    assert!(err.contains("which: command not found"), "{err}");
 }
 
 #[test]
@@ -338,27 +338,25 @@ fn vrun_script_if_else_runs_without_templates() {
 }
 
 #[test]
-fn vrun_script_os_branch_uses_the_host_family() {
-    let expected = if cfg!(target_os = "macos") {
-        "darwin\n"
-    } else {
-        "linux\n"
-    };
+fn vrun_script_vael_runtime_facts_match_host_and_ignore_env() {
     let dir = tempfile::tempdir().unwrap();
     let echo = tool("echo");
-    let script = dir.path().join("os.vrun");
+    let script = dir.path().join("facts.vrun");
     fs::write(
         &script,
         format!(
-            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"darwin\" {{\n    {echo} darwin\n}} else {{\n    {echo} linux\n}}\n"
+            "{echo} \"$VAEL_OS\"\n{echo} \"$VAEL_ARCH\"\n{echo} \"$VAEL_OS_FAMILY\"\n{echo} \"[$VAEL_EXE_SUFFIX]\"\n{echo} \"$VAEL_PATH_SEP\"\n"
         ),
     )
     .unwrap();
     let out = Command::new(vrun())
         .arg(&script)
         .env_remove("VAELRUN_CONFIG")
-        .env_remove("VAELRUN_OS")
-        .env_remove("OS")
+        .env("VAEL_OS", "bogus-os")
+        .env("VAEL_ARCH", "bogus-arch")
+        .env("VAEL_OS_FAMILY", "bogus-family")
+        .env("VAEL_EXE_SUFFIX", ".bogus")
+        .env("VAEL_PATH_SEP", "?")
         .output()
         .unwrap();
     assert_eq!(
@@ -367,48 +365,32 @@ fn vrun_script_os_branch_uses_the_host_family() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
-}
-
-#[test]
-fn vrun_script_os_branch_keeps_the_parent_value() {
-    let dir = tempfile::tempdir().unwrap();
-    let echo = tool("echo");
-    let script = dir.path().join("os.vrun");
-    fs::write(
-        &script,
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
         format!(
-            "if \"$VAELRUN_OS\" == \"windows\" {{\n    {echo} windows\n}} else if \"$VAELRUN_OS\" == \"darwin\" {{\n    {echo} darwin\n}} else {{\n    {echo} linux\n}}\n"
-        ),
-    )
-    .unwrap();
-    let out = Command::new(vrun())
-        .arg(&script)
-        .env_remove("VAELRUN_CONFIG")
-        .env("VAELRUN_OS", "windows")
-        .env("OS", "Darwin")
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+            "{}\n{}\n{}\n[{}]\n{}\n",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::env::consts::FAMILY,
+            std::env::consts::EXE_SUFFIX,
+            std::path::MAIN_SEPARATOR_STR
+        )
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "windows\n");
 }
 
 #[test]
-fn vrun_script_os_normalizes_windows_nt_without_rewriting_os() {
+fn vrun_script_loops_for_range_and_while_arithmetic() {
     let dir = tempfile::tempdir().unwrap();
     let echo = tool("echo");
-    let script = dir.path().join("os.vrun");
-    fs::write(&script, format!("{echo} \"$VAELRUN_OS\"\n{echo} \"$OS\"\n")).unwrap();
+    let script = dir.path().join("loops.vrun");
+    let source = "for item in alpha beta { __ECHO__ \"$item\" }\n\
+        for n in 1..=3 { __ECHO__ \"$n\" }\n\
+        i=0\n\
+        while $i < 3 {\n i=$(($i + 1))\n __ECHO__ \"$i\"\n}\n";
+    fs::write(&script, source.replace("__ECHO__", &echo)).unwrap();
     let out = Command::new(vrun())
         .arg(&script)
         .env_remove("VAELRUN_CONFIG")
-        .env_remove("VAELRUN_OS")
-        .env("OS", "Windows_NT")
         .output()
         .unwrap();
     assert_eq!(
@@ -419,21 +401,21 @@ fn vrun_script_os_normalizes_windows_nt_without_rewriting_os() {
     );
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "windows\nWindows_NT\n"
+        "alpha\nbeta\n1\n2\n3\n1\n2\n3\n"
     );
 }
 
 #[test]
-fn vrun_script_os_normalizes_darwin_without_rewriting_os() {
+fn vrun_script_redirections_merge_herestring_and_heredoc() {
     let dir = tempfile::tempdir().unwrap();
-    let echo = tool("echo");
-    let script = dir.path().join("os.vrun");
-    fs::write(&script, format!("{echo} \"$VAELRUN_OS\"\n")).unwrap();
+    let sh = tool("sh");
+    let cat = tool("cat");
+
+    let merged = dir.path().join("merged.vrun");
+    fs::write(&merged, format!("{sh} -c 'echo oops >&2' 2>&1\n")).unwrap();
     let out = Command::new(vrun())
-        .arg(&script)
+        .arg(&merged)
         .env_remove("VAELRUN_CONFIG")
-        .env_remove("VAELRUN_OS")
-        .env("OS", "Darwin")
         .output()
         .unwrap();
     assert_eq!(
@@ -442,25 +424,18 @@ fn vrun_script_os_normalizes_darwin_without_rewriting_os() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "darwin\n");
-}
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "oops\n");
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
-#[test]
-fn vrun_script_os_sets_both_from_the_host_when_absent() {
-    let host = if std::env::consts::OS == "macos" {
-        "darwin"
-    } else {
-        std::env::consts::OS
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let echo = tool("echo");
-    let script = dir.path().join("os.vrun");
-    fs::write(&script, format!("{echo} \"$OS\"\n{echo} \"$VAELRUN_OS\"\n")).unwrap();
+    let herestring = dir.path().join("herestring.vrun");
+    fs::write(&herestring, format!("{cat} <<< \"hello\"\n")).unwrap();
     let out = Command::new(vrun())
-        .arg(&script)
+        .arg(&herestring)
         .env_remove("VAELRUN_CONFIG")
-        .env_remove("VAELRUN_OS")
-        .env_remove("OS")
         .output()
         .unwrap();
     assert_eq!(
@@ -469,27 +444,13 @@ fn vrun_script_os_sets_both_from_the_host_when_absent() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("{host}\n{host}\n")
-    );
-}
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "hello\n");
 
-#[test]
-fn vrun_script_arch_normalizes_aarch64_for_both() {
-    let dir = tempfile::tempdir().unwrap();
-    let echo = tool("echo");
-    let script = dir.path().join("arch.vrun");
-    fs::write(
-        &script,
-        format!("{echo} \"$VAELRUN_ARCH\"\n{echo} \"$ARCH\"\n"),
-    )
-    .unwrap();
+    let heredoc = dir.path().join("heredoc.vrun");
+    fs::write(&heredoc, format!("{cat} <<EOF\nheredoc line\nEOF\n")).unwrap();
     let out = Command::new(vrun())
-        .arg(&script)
+        .arg(&heredoc)
         .env_remove("VAELRUN_CONFIG")
-        .env("VAELRUN_ARCH", "aarch64")
-        .env_remove("ARCH")
         .output()
         .unwrap();
     assert_eq!(
@@ -498,57 +459,24 @@ fn vrun_script_arch_normalizes_aarch64_for_both() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "arm64\narm64\n");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "heredoc line\n");
 }
 
 #[test]
-fn vrun_script_arch_fills_vaelrun_arch_without_rewriting_arch() {
+fn vrun_script_positional_args_preserve_boundaries_and_shift() {
     let dir = tempfile::tempdir().unwrap();
     let echo = tool("echo");
-    let script = dir.path().join("arch.vrun");
-    fs::write(
-        &script,
-        format!("{echo} \"$VAELRUN_ARCH\"\n{echo} \"$ARCH\"\n"),
-    )
-    .unwrap();
+    let script = dir.path().join("args.vrun");
+    let source = "__ECHO__ \"$#\"\n\
+        for a in \"$@\" { __ECHO__ \"[$a]\" }\n\
+        shift\n\
+        __ECHO__ \"$#\"\n\
+        __ECHO__ \"[$2]\"\n";
+    fs::write(&script, source.replace("__ECHO__", &echo)).unwrap();
     let out = Command::new(vrun())
         .arg(&script)
+        .args(["a b", "", "third"])
         .env_remove("VAELRUN_CONFIG")
-        .env_remove("VAELRUN_ARCH")
-        .env("ARCH", "x86_64")
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "amd64\nx86_64\n");
-}
-
-#[test]
-fn vrun_script_arch_sets_both_from_the_host_when_absent() {
-    let host = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "x86" => "amd32",
-        "aarch64" => "arm64",
-        "arm" => "arm32",
-        other => other,
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let echo = tool("echo");
-    let script = dir.path().join("arch.vrun");
-    fs::write(
-        &script,
-        format!("{echo} \"$ARCH\"\n{echo} \"$VAELRUN_ARCH\"\n"),
-    )
-    .unwrap();
-    let out = Command::new(vrun())
-        .arg(&script)
-        .env_remove("VAELRUN_CONFIG")
-        .env_remove("ARCH")
-        .env_remove("VAELRUN_ARCH")
         .output()
         .unwrap();
     assert_eq!(
@@ -559,21 +487,20 @@ fn vrun_script_arch_sets_both_from_the_host_when_absent() {
     );
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("{host}\n{host}\n")
+        "3\n[a b]\n[]\n[third]\n2\n[third]\n"
     );
 }
 
 #[test]
-fn vrun_script_arch_lowercases_the_value() {
+fn vrun_script_literal_double_braces_stay_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let echo = tool("echo");
-    let script = dir.path().join("arch.vrun");
-    fs::write(&script, format!("{echo} \"$VAELRUN_ARCH\"\n")).unwrap();
+    let script = dir.path().join("literal.vrun");
+    fs::write(&script, format!("{echo} \"{{{{ value }}}}\"\n")).unwrap();
     let out = Command::new(vrun())
         .arg(&script)
         .env_remove("VAELRUN_CONFIG")
-        .env("VAELRUN_ARCH", "ARM64")
-        .env_remove("ARCH")
+        .env("value", "expanded")
         .output()
         .unwrap();
     assert_eq!(
@@ -582,7 +509,7 @@ fn vrun_script_arch_lowercases_the_value() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "arm64\n");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "{{ value }}\n");
 }
 
 fn install_sh() -> std::path::PathBuf {
@@ -594,7 +521,7 @@ fn install_sh_check_uses_arch_with_aarch64() {
     let out = Command::new(tool("bash"))
         .arg(install_sh())
         .arg("--check")
-        .env("VAELRUN_VERSION", "0.0.0-alpha.4")
+        .env("VAELRUN_VERSION", "0.0.0-alpha.5")
         .env("ARCH", "arm64")
         .env_remove("VAELRUN_ARCH")
         .output()
@@ -614,7 +541,7 @@ fn install_sh_check_rejects_arch_amd32() {
     let out = Command::new(tool("bash"))
         .arg(install_sh())
         .arg("--check")
-        .env("VAELRUN_VERSION", "0.0.0-alpha.4")
+        .env("VAELRUN_VERSION", "0.0.0-alpha.5")
         .env("ARCH", "amd32")
         .env_remove("VAELRUN_ARCH")
         .output()

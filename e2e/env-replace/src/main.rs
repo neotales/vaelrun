@@ -29,8 +29,14 @@ fn main() -> ExitCode {
     let parsed = neotales_dotenv::parse(&text);
     let mut out = Document::new();
     for assignment in parsed.assignments() {
-        let value = assignment.value.replace(&from, &to);
-        out.add_quoted_variable(&assignment.key, &value, assignment.quote);
+        let value = assignment.value().replace(&from, &to);
+        if out
+            .add_quoted_variable(assignment.key(), &value, assignment.quote())
+            .is_err()
+        {
+            eprintln!("invalid dotenv assignment");
+            return ExitCode::from(1);
+        }
     }
     print!("{out}");
     ExitCode::from(0)

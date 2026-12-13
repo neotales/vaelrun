@@ -127,15 +127,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aho-corasick"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -736,6 +727,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dirs"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
+name = "dirs-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
+dependencies = [
+ "libc",
+ "option-ext",
+ "redox_users",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -835,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "env-replace"
-version = "0.0.0-alpha.4"
+version = "0.0.0-alpha.5"
 dependencies = [
  "neotales-dotenv",
  "tempfile",
@@ -1396,8 +1408,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -1411,6 +1421,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "io-buffers"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea876d0acdb5e4846b69a92433dc39eec0eb6fd1f041189effc51c98facd5fd8"
 
 [[package]]
 name = "itoa"
@@ -1783,78 +1799,63 @@ dependencies = [
 
 [[package]]
 name = "neotales-args"
-version = "0.0.0-alpha.1"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04b66de9155f15e39f543e50e457a9de7753b65b82a129243268b66f3965cfcb"
-dependencies = [
- "indexmap",
- "regex",
-]
+checksum = "4dbc3a1c732b7fd9deaf0f75f584846513dda0a2bf472c95d449c99f393c3002"
 
 [[package]]
 name = "neotales-dotenv"
-version = "0.0.0-alpha.1"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe55aeab0be49413e2b9fbbdbbf7e75fcfb139e8d6225e051e3f79a08cc8b54f"
+checksum = "eae71c1583f89d275bb5ef93d0748c232826395e1254d66c640eec976fe01224"
 dependencies = [
- "indexmap",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
 name = "neotales-env"
-version = "0.0.0-alpha.1"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b95e8aef48ce602ad0bedfbfff775233487e1a56367a00897bcca67f47d0c45b"
-dependencies = [
- "indexmap",
-]
+checksum = "b7e624ef6a2101138294ba0bedd5acb2fb49a652c82254da85f05caa05b06d77"
 
 [[package]]
 name = "neotales-exec"
-version = "0.0.0-alpha.6"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46279875af1fbf8098fed85b441ef5074cc3d52d8c500ba6ab3a2047f668dc09"
+checksum = "149ff8b881225359569e233b51f2b52a098209f539d9f9252006f9fe43ff0ea1"
 dependencies = [
  "neotales-args",
+ "nix",
  "process-wrap",
+ "win-pipes-sys",
 ]
 
 [[package]]
 name = "neotales-exec-script"
-version = "0.0.0-alpha.6"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fd03f81e62151add03c18ae15f791276dc54a1ca93af9f05c6203880617b9c9"
+checksum = "fb200f09c3e4b597e905edc7deb77074c0adc259190dc770b8678f74b59d5f52"
 dependencies = [
  "neotales-args",
  "neotales-dotenv",
  "neotales-env",
  "neotales-exec",
- "neotales-gotmpl",
- "neotales-sprig",
+ "nix",
+ "same-file",
+ "win-pipes-sys",
 ]
 
 [[package]]
-name = "neotales-gotmpl"
-version = "0.0.0-alpha.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a08406b6043f4ecea269cd4ef3e7e59a303cf7b0bb9a9d0d08ef9a5ae5187ee"
-
-[[package]]
 name = "neotales-run-script"
-version = "0.0.0-alpha.6"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b1b0ccb336cbee299529003d4e605afb7723aff70cbe844a7a69f8138de4464"
+checksum = "ff67dfc8999cbc39a6d45fc10ba6044e8a6e2640be3aedfec082cae313a5857f"
 dependencies = [
+ "dirs",
  "getrandom",
  "neotales-exec",
  "rustix 1.1.6",
 ]
-
-[[package]]
-name = "neotales-sprig"
-version = "0.0.0-alpha.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43d8b07359cab22318439af9da297a1a17b9b86dda33e4b23c4f91f840709cd"
 
 [[package]]
 name = "nix"
@@ -2297,6 +2298,12 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "option-ext"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "opuscule"
@@ -2784,33 +2791,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "regex"
-version = "1.13.2"
+name = "redox_users"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
+ "libredox",
+ "thiserror 2.0.21",
 ]
-
-[[package]]
-name = "regex-automata"
-version = "0.4.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-syntax",
-]
-
-[[package]]
-name = "regex-syntax"
-version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "renderdoc-sys"
@@ -3884,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun"
-version = "0.0.0-alpha.4"
+version = "0.0.0-alpha.5"
 dependencies = [
  "tempfile",
  "vaelrun-core",
@@ -3892,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun-core"
-version = "0.0.0-alpha.4"
+version = "0.0.0-alpha.5"
 dependencies = [
  "neotales-dotenv",
  "neotales-env",
@@ -3905,7 +3893,7 @@ dependencies = [
 
 [[package]]
 name = "vaelrun-ui"
-version = "0.0.0-alpha.4"
+version = "0.0.0-alpha.5"
 dependencies = [
  "libghostty-vt",
  "rune",
@@ -4298,6 +4286,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "win-authorization-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f6d9568bdf6bc1498c53704b3345e912402455e43ce96523e0b6595ea5321da"
+dependencies = [
+ "io-buffers",
+ "win-error-codes",
+ "windows-sys 0.61.2",
+ "wtf-string",
+]
+
+[[package]]
+name = "win-error-codes"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c07f1170435fb85c67f974ef6cb2df831a025a366ffb407c70a044e3d366439"
+
+[[package]]
+name = "win-pipes-sys"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de5db731e6b362cf3b19b10ec16a850606d31fc05e6aa71ad1c4a6b7ef465601"
+dependencies = [
+ "win-authorization-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4667,6 +4683,15 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "wtf-string"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "395437ce07c297d776d3ca78e4d2a5cba9f41d74791947746b01737eca5e03d2"
+dependencies = [
+ "windows-core",
+]
 
 [[package]]
 name = "x11-dl"

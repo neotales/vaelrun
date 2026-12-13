@@ -1,6 +1,6 @@
 [package]
 name = "env-replace"
-version = "0.0.0-alpha.4"
+version = "0.0.0-alpha.5"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -16,7 +16,7 @@ name = "show-env"
 path = "src/bin/show-env.rs"
 
 [dependencies]
-neotales-dotenv = "=0.0.0-alpha.1"
+neotales-dotenv = "=0.1.0"
 
 [dev-dependencies]
 vaelrun-core = { path = "../../vaelrun-core" }

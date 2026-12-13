@@ -108,9 +108,9 @@ pub(crate) fn build_env(
         for assignment in parsed.assignments() {
             put(
                 &mut document,
-                &assignment.key,
-                &assignment.value,
-                Some(assignment.quote),
+                assignment.key(),
+                assignment.value(),
+                Some(assignment.quote()),
             );
         }
     }
@@ -135,13 +135,14 @@ pub(crate) fn build_env(
             parent,
         )?;
         let parsed = neotales_dotenv::parse(&stdout);
-        if let Some((_, span)) = parsed.first_invalid() {
+        if let Some(diagnostic) = parsed.first_invalid() {
+            let span = diagnostic.span();
             return Err(Error::new(
                 1,
                 format!(
                     "injector {}:{}: invalid dotenv line",
                     injector.program.display(),
-                    span.line
+                    span.start_line
                 ),
             ));
         }
@@ -149,9 +150,9 @@ pub(crate) fn build_env(
         for assignment in parsed.assignments() {
             put(
                 &mut document,
-                &assignment.key,
-                &assignment.value,
-                Some(assignment.quote),
+                assignment.key(),
+                assignment.value(),
+                Some(assignment.quote()),
             );
         }
     }
@@ -178,7 +179,7 @@ fn expand(source: &Document, inline_keys: &HashSet<String>) -> Document {
             value.to_string()
         };
         let quote = quote_of(source, key);
-        out.add_quoted_variable(key, &next, quote);
+        let _ = out.add_quoted_variable(key, &next, quote);
     }
     out
 }
@@ -191,9 +192,9 @@ fn put(document: &mut Document, key: &str, value: &str, quote: Option<QuoteStyle
     let style = quote.unwrap_or_else(|| write_quote(value));
     if document.keys().any(|existing| keys_equal(existing, key)) {
         let stored = stored_key(document, key);
-        document.add_quoted_variable(&stored, value, style);
+        let _ = document.add_quoted_variable(&stored, value, style);
     } else {
-        document.add_quoted_variable(key, value, style);
+        let _ = document.add_quoted_variable(key, value, style);
     }
 }
 
@@ -211,8 +212,8 @@ fn write_quote(value: &str) -> QuoteStyle {
 fn quote_of(document: &Document, key: &str) -> QuoteStyle {
     document
         .assignments()
-        .find(|assignment| keys_equal(&assignment.key, key))
-        .map(|assignment| assignment.quote)
+        .find(|assignment| keys_equal(assignment.key(), key))
+        .map(|assignment| assignment.quote())
         .unwrap_or(QuoteStyle::Unquoted)
 }
 
@@ -231,7 +232,7 @@ fn remove_key(document: &mut Document, name: &str) {
             continue;
         }
         let value = document.get(key).unwrap_or("");
-        rebuilt.add_quoted_variable(key, value, quote_of(document, key));
+        let _ = rebuilt.add_quoted_variable(key, value, quote_of(document, key));
     }
     *document = rebuilt;
 }
@@ -258,16 +259,14 @@ pub(crate) fn keys_equal(left: &str, right: &str) -> bool {
     match Platform::host() {
         Platform::Unix => left == right,
         Platform::Windows => left.eq_ignore_ascii_case(right),
+        _ => left == right,
     }
 }
 
 fn reject_invalid(path: &Path, document: &Document) -> Result<(), Error> {
-    if let Some((_, span)) = document.first_invalid() {
-        return Err(Error::at(
-            path,
-            usize::try_from(span.line).unwrap_or(0),
-            "invalid dotenv line",
-        ));
+    if let Some(diagnostic) = document.first_invalid() {
+        let span = diagnostic.span();
+        return Err(Error::at(path, span.start_line, "invalid dotenv line"));
     }
     Ok(())
 }

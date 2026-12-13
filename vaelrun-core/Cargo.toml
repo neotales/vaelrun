@@ -1,6 +1,6 @@
 [package]
 name = "vaelrun-core"
-version = "0.0.0-alpha.4"
+version = "0.0.0-alpha.5"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -10,11 +10,11 @@ readme = "../README.md"
 publish = false
 
 [dependencies]
-neotales-dotenv = "=0.0.0-alpha.1"
-neotales-env = "=0.0.0-alpha.1"
-neotales-exec = "=0.0.0-alpha.6"
-neotales-exec-script = "=0.0.0-alpha.6"
-neotales-run-script = "=0.0.0-alpha.6"
+neotales-dotenv = "=0.1.0"
+neotales-env = "=0.1.0"
+neotales-exec = "=0.1.0"
+neotales-exec-script = "=0.1.0"
+neotales-run-script = "=0.1.0"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]

@@ -514,7 +514,9 @@ fn run_shebang(
         let extra_refs = refs_of(&extra);
         let shell_args = shebang.args.clone();
         let shell_refs = refs_of(&shell_args);
-        if let Some(cmd) = runtime_shebang(name, &script_text, &shell_refs, &extra_refs) {
+        if let Some(cmd) = runtime_shebang(name, &script_text, &shell_refs, &extra_refs)
+            .map_err(|err| Error::new(1, format!("script builder: {err}")))?
+        {
             let argv = authorize_builder(cmd, ctx)?;
             return finish(argv, detach, original, ctx);
         }
@@ -609,42 +611,48 @@ fn builtin_argv(
     let path = file.to_string_lossy();
     let extra = owned_args(extras);
     let extra_refs = refs_of(&extra);
-    let Some(cmd) = script_builder(suffix, &path, &extra_refs) else {
+    let Some(cmd) = script_builder(suffix, &path, &extra_refs)
+        .map_err(|err| Error::new(1, format!("script builder: {err}")))?
+    else {
         return Err(Error::not_found(suffix));
     };
     authorize_builder(cmd, ctx)
 }
 
-fn script_builder(suffix: &str, path: &str, args: &[&str]) -> Option<neotales_exec::Command> {
-    Some(match suffix {
-        ".sh" => shell_script(path, args),
-        ".ps1" => powershell_script(path, args),
-        ".ts" | ".tsx" => neotales_run_script::bun::file(path, args.iter().copied()),
-        ".js" | ".mjs" | ".cjs" => javascript_script(path, args),
-        ".go" => neotales_run_script::golang::file(path, args.iter().copied()),
+fn script_builder(
+    suffix: &str,
+    path: &str,
+    args: &[&str],
+) -> io::Result<Option<neotales_exec::Command>> {
+    Ok(Some(match suffix {
+        ".sh" => shell_script(path, args)?,
+        ".ps1" => powershell_script(path, args)?,
+        ".ts" | ".tsx" => neotales_run_script::bun::file(path, args.iter().copied())?,
+        ".js" | ".mjs" | ".cjs" => javascript_script(path, args)?,
+        ".go" => neotales_run_script::golang::file(path, args.iter().copied())?,
         ".cs" | ".csx" | ".dll" | ".csproj" | ".fsproj" | ".vbproj" => {
-            neotales_run_script::dotnet::file(path, args.iter().copied())
+            neotales_run_script::dotnet::file(path, args.iter().copied())?
         }
-        ".py" => python_script(path, args),
-        ".rb" => neotales_run_script::ruby::file(path, args.iter().copied()),
-        ".nu" => neotales_run_script::nushell::file(path, args.iter().copied()),
-        ".exs" => neotales_run_script::elixir::file(path, args.iter().copied()),
-        ".lua" => neotales_run_script::lua::file(path, args.iter().copied()),
+        ".py" => python_script(path, args)?,
+        ".rb" => neotales_run_script::ruby::file(path, args.iter().copied())?,
+        ".nu" => neotales_run_script::nushell::file(path, args.iter().copied())?,
+        ".exs" => neotales_run_script::elixir::file(path, args.iter().copied())?,
+        ".lua" => neotales_run_script::lua::file(path, args.iter().copied())?,
         ".vjs" | ".vts" => vaeljs_command(path, &[], args),
-        ".php" => neotales_run_script::php::file(path, args.iter().copied()),
-        ".tcl" => neotales_run_script::tcl::file(path, args.iter().copied()),
-        ".fish" => neotales_run_script::fish::file(path, args.iter().copied()),
-        ".groovy" => neotales_run_script::groovy::file(path, args.iter().copied()),
-        ".awk" => neotales_run_script::awk::file(path, args.iter().copied()),
-        ".dart" => neotales_run_script::dart::file(path, args.iter().copied()),
-        ".jl" => neotales_run_script::julia::file(path, args.iter().copied()),
-        ".pl" => neotales_run_script::perl::file(path, args.iter().copied()),
-        ".rkt" => neotales_run_script::racket::file(path, args.iter().copied()),
-        ".zsh" => neotales_run_script::zsh::file(path, args.iter().copied()),
-        ".bat" | ".cmd" => neotales_run_script::cmd::file(path, args.iter().copied()),
-        ".r" => neotales_run_script::r::file(path, args.iter().copied()),
-        _ => return None,
-    })
+        ".php" => neotales_run_script::php::file(path, args.iter().copied())?,
+        ".tcl" => neotales_run_script::tcl::file(path, args.iter().copied())?,
+        ".fish" => neotales_run_script::fish::file(path, args.iter().copied())?,
+        ".groovy" => neotales_run_script::groovy::file(path, args.iter().copied())?,
+        ".awk" => neotales_run_script::awk::file(path, args.iter().copied())?,
+        ".dart" => neotales_run_script::dart::file(path, args.iter().copied())?,
+        ".jl" => neotales_run_script::julia::file(path, args.iter().copied())?,
+        ".pl" => neotales_run_script::perl::file(path, args.iter().copied())?,
+        ".rkt" => neotales_run_script::racket::file(path, args.iter().copied())?,
+        ".zsh" => neotales_run_script::zsh::file(path, args.iter().copied())?,
+        ".bat" | ".cmd" => neotales_run_script::cmd::file(path, args.iter().copied())?,
+        ".r" => neotales_run_script::r::file(path, args.iter().copied())?,
+        _ => return Ok(None),
+    }))
 }
 
 /// `find` only accepts a registered absolute candidate. A bare name left by the
@@ -672,10 +680,10 @@ fn runtime_resolved(cmd: &neotales_exec::Command, name: &str) -> bool {
     program != OsStr::new(name) && Path::new(program).is_absolute()
 }
 
-fn shell_script(path: &str, args: &[&str]) -> neotales_exec::Command {
-    let bash = neotales_run_script::bash::file(path, args.iter().copied());
+fn shell_script(path: &str, args: &[&str]) -> io::Result<neotales_exec::Command> {
+    let bash = neotales_run_script::bash::file(path, args.iter().copied())?;
     if runtime_resolved(&bash, "bash") || neotales_exec::find("bash", None).is_ok() {
-        bash
+        Ok(bash)
     } else {
         neotales_run_script::sh::file(path, args.iter().copied())
     }
@@ -683,13 +691,13 @@ fn shell_script(path: &str, args: &[&str]) -> neotales_exec::Command {
 
 const PS_FLAGS: [&str; 1] = ["-NoLogo"];
 
-fn powershell_script(path: &str, args: &[&str]) -> neotales_exec::Command {
+fn powershell_script(path: &str, args: &[&str]) -> io::Result<neotales_exec::Command> {
     let pwsh =
-        neotales_run_script::pwsh::file_with_shell_args(path, PS_FLAGS, args.iter().copied());
+        neotales_run_script::pwsh::file_with_shell_args(path, PS_FLAGS, args.iter().copied())?;
     // A mise shim is not a registered candidate. Keep the bare name so trust still
     // refuses a PATH-only hit; do not resolve it here.
     if runtime_resolved(&pwsh, "pwsh") || pwsh_available() {
-        pwsh
+        Ok(pwsh)
     } else {
         neotales_run_script::powershell::file_with_shell_args(path, PS_FLAGS, args.iter().copied())
     }
@@ -715,19 +723,19 @@ fn pwsh_available() -> bool {
     .is_some()
 }
 
-fn python_script(path: &str, args: &[&str]) -> neotales_exec::Command {
-    let python = neotales_run_script::python::file(path, args.iter().copied());
+fn python_script(path: &str, args: &[&str]) -> io::Result<neotales_exec::Command> {
+    let python = neotales_run_script::python::file(path, args.iter().copied())?;
     if runtime_resolved(&python, "python") || neotales_exec::find("python", None).is_ok() {
-        python
+        Ok(python)
     } else {
         neotales_run_script::uv::file(path, args.iter().copied())
     }
 }
 
-fn javascript_script(path: &str, args: &[&str]) -> neotales_exec::Command {
-    let bun = neotales_run_script::bun::file(path, args.iter().copied());
+fn javascript_script(path: &str, args: &[&str]) -> io::Result<neotales_exec::Command> {
+    let bun = neotales_run_script::bun::file(path, args.iter().copied())?;
     if runtime_resolved(&bun, "bun") || neotales_exec::find("bun", None).is_ok() {
-        bun
+        Ok(bun)
     } else {
         neotales_run_script::node::file(path, args.iter().copied())
     }
@@ -753,20 +761,13 @@ fn ensure_vaeljs_registered() {
 fn register_vaeljs(name: &str, variable: &str, binary: &str) {
     neotales_exec::register(
         name,
-        neotales_exec::Executable {
-            name: name.to_owned(),
-            variable: variable.to_owned(),
-            windows: vec![
-                format!("${{USERPROFILE}}\\.cargo\\bin\\{binary}.exe"),
-                format!("${{LOCALAPPDATA}}\\vjs\\{binary}.exe"),
-            ],
-            linux: vec![
-                format!("${{HOME}}/.cargo/bin/{binary}"),
-                format!("/usr/local/bin/{binary}"),
-                format!("/usr/bin/{binary}"),
-            ],
-            ..neotales_exec::Executable::default()
-        },
+        neotales_exec::Executable::new(name.to_owned())
+            .variable(variable.to_owned())
+            .windows(format!("${{USERPROFILE}}\\.cargo\\bin\\{binary}.exe"))
+            .windows(format!("${{LOCALAPPDATA}}\\vjs\\{binary}.exe"))
+            .linux(format!("${{HOME}}/.cargo/bin/{binary}"))
+            .linux(format!("/usr/local/bin/{binary}"))
+            .linux(format!("/usr/bin/{binary}")),
     );
 }
 
@@ -847,137 +848,137 @@ fn runtime_shebang(
     script: &str,
     shell_args: &[&str],
     extras: &[&str],
-) -> Option<neotales_exec::Command> {
+) -> io::Result<Option<neotales_exec::Command>> {
     use neotales_run_script::{
         awk, bash, bun, dart, deno, elixir, fish, groovy, julia, lua, node, nushell, perl, php,
         powershell, pwsh, python, r, racket, ruby, sh, tcl, uv, zsh,
     };
     let cmd = match name {
-        "bash" if shell_args.is_empty() => bash::file(script, extras.iter().copied()),
+        "bash" if shell_args.is_empty() => bash::file(script, extras.iter().copied())?,
         "bash" => {
-            bash::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())
+            bash::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())?
         }
-        "sh" if shell_args.is_empty() => sh::file(script, extras.iter().copied()),
+        "sh" if shell_args.is_empty() => sh::file(script, extras.iter().copied())?,
         "sh" => {
-            sh::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())
+            sh::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())?
         }
-        "zsh" if shell_args.is_empty() => zsh::file(script, extras.iter().copied()),
+        "zsh" if shell_args.is_empty() => zsh::file(script, extras.iter().copied())?,
         "zsh" => {
-            zsh::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())
+            zsh::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())?
         }
         "pwsh" if shell_args.is_empty() => {
-            pwsh::file_with_shell_args(script, PS_FLAGS, extras.iter().copied())
+            pwsh::file_with_shell_args(script, PS_FLAGS, extras.iter().copied())?
         }
         "pwsh" => {
-            pwsh::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())
+            pwsh::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())?
         }
         "powershell" if shell_args.is_empty() => {
-            powershell::file_with_shell_args(script, PS_FLAGS, extras.iter().copied())
+            powershell::file_with_shell_args(script, PS_FLAGS, extras.iter().copied())?
         }
         "powershell" => powershell::file_with_shell_args(
             script,
             shell_args.iter().copied(),
             extras.iter().copied(),
-        ),
-        "deno" if shell_args.is_empty() => deno::file(script, extras.iter().copied()),
+        )?,
+        "deno" if shell_args.is_empty() => deno::file(script, extras.iter().copied())?,
         "deno" => {
-            deno::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())
+            deno::file_with_shell_args(script, shell_args.iter().copied(), extras.iter().copied())?
         }
         "vjs" => vaeljs_command(script, shell_args, extras),
         "vjs-lite" => vaeljs_lite_command(script, shell_args, extras),
-        "python" if shell_args.is_empty() => python::file(script, extras.iter().copied()),
+        "python" if shell_args.is_empty() => python::file(script, extras.iter().copied())?,
         "python" => python::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "node" if shell_args.is_empty() => node::file(script, extras.iter().copied()),
+        "node" if shell_args.is_empty() => node::file(script, extras.iter().copied())?,
         "node" => node::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "bun" if shell_args.is_empty() => bun::file(script, extras.iter().copied()),
+        "bun" if shell_args.is_empty() => bun::file(script, extras.iter().copied())?,
         "bun" => bun::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "ruby" if shell_args.is_empty() => ruby::file(script, extras.iter().copied()),
+        "ruby" if shell_args.is_empty() => ruby::file(script, extras.iter().copied())?,
         "ruby" => ruby::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "nu" if shell_args.is_empty() => nushell::file(script, extras.iter().copied()),
+        "nu" if shell_args.is_empty() => nushell::file(script, extras.iter().copied())?,
         "nu" => nushell::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "elixir" if shell_args.is_empty() => elixir::file(script, extras.iter().copied()),
+        "elixir" if shell_args.is_empty() => elixir::file(script, extras.iter().copied())?,
         "elixir" => elixir::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "uv" if shell_args.is_empty() => uv::file(script, extras.iter().copied()),
+        "uv" if shell_args.is_empty() => uv::file(script, extras.iter().copied())?,
         "uv" => uv::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "lua" if shell_args.is_empty() => lua::file(script, extras.iter().copied()),
+        "lua" if shell_args.is_empty() => lua::file(script, extras.iter().copied())?,
         "lua" => lua::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "php" if shell_args.is_empty() => php::file(script, extras.iter().copied()),
+        "php" if shell_args.is_empty() => php::file(script, extras.iter().copied())?,
         "php" => php::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "tclsh" if shell_args.is_empty() => tcl::file(script, extras.iter().copied()),
+        "tclsh" if shell_args.is_empty() => tcl::file(script, extras.iter().copied())?,
         "tclsh" => tcl::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "fish" if shell_args.is_empty() => fish::file(script, extras.iter().copied()),
+        "fish" if shell_args.is_empty() => fish::file(script, extras.iter().copied())?,
         "fish" => fish::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "groovy" if shell_args.is_empty() => groovy::file(script, extras.iter().copied()),
+        "groovy" if shell_args.is_empty() => groovy::file(script, extras.iter().copied())?,
         "groovy" => groovy::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "awk" if shell_args.is_empty() => awk::file(script, extras.iter().copied()),
+        "awk" if shell_args.is_empty() => awk::file(script, extras.iter().copied())?,
         "awk" => awk::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "dart" if shell_args.is_empty() => dart::file(script, extras.iter().copied()),
+        "dart" if shell_args.is_empty() => dart::file(script, extras.iter().copied())?,
         "dart" => dart::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "julia" if shell_args.is_empty() => julia::file(script, extras.iter().copied()),
+        "julia" if shell_args.is_empty() => julia::file(script, extras.iter().copied())?,
         "julia" => julia::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "perl" if shell_args.is_empty() => perl::file(script, extras.iter().copied()),
+        "perl" if shell_args.is_empty() => perl::file(script, extras.iter().copied())?,
         "perl" => perl::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "racket" if shell_args.is_empty() => racket::file(script, extras.iter().copied()),
+        "racket" if shell_args.is_empty() => racket::file(script, extras.iter().copied())?,
         "racket" => racket::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        "r" if shell_args.is_empty() => r::file(script, extras.iter().copied()),
+        "r" if shell_args.is_empty() => r::file(script, extras.iter().copied())?,
         "r" => r::new(std::iter::empty())
             .args(shell_args.iter().copied())
             .arg(script)
             .args(extras.iter().copied()),
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(cmd)
+    Ok(Some(cmd))
 }
 
 fn owned_args(args: &[OsString]) -> Vec<String> {
@@ -1274,7 +1275,6 @@ fn run_source(source: &str, args: &[OsString], ctx: &Ctx<'_>) -> Result<i32, Err
     // Resolve `sudo` before the script starts, as a `.vrun` file does.
     let _ = resolve_sudo(ctx)?;
     let runner = neotales_exec_script::Runner::new()
-        .templates(false)
         .fail_fast(true)
         .current_dir(ctx.cwd)
         .env_clear()
@@ -1298,69 +1298,11 @@ fn run_script(path: &Path, extras: &[OsString], detach: bool, ctx: &Ctx<'_>) -> 
     run_source(source, extras, ctx)
 }
 
-/// The host name a `.vrun` script branches on through `VAELRUN_OS`.
-///
-/// `std::env::consts::OS` is the crate's compile target, so a build for any
-/// Rust target reports that target's name. Apple's target string is `macos`
-/// while the name scripts branch on is `darwin`, so only that one is rewritten;
-/// no other target is substituted.
-fn os_family() -> &'static str {
-    host_name(std::env::consts::OS)
-}
-
-/// Maps a Rust target name to the name scripts use.
-///
-/// Every target string is already the name we want except `macos`, which is
-/// `darwin` here.
-fn host_name(target: &str) -> &str {
-    match target {
-        "macos" => "darwin",
-        other => other,
-    }
-}
-
-/// Normalizes an existing `OS` value for `VAELRUN_OS`.
-///
-/// Known aliases map to the canonical name; anything else is kept lowercased
-/// rather than replaced with the host name.
-fn normalize_os(value: &str) -> String {
-    let lower = value.to_ascii_lowercase();
-    match lower.as_str() {
-        "windows" | "win32" | "windows_nt" => "windows".to_string(),
-        "darwin" | "macos" | "mac" | "osx" => "darwin".to_string(),
-        _ => lower,
-    }
-}
-
-/// Normalizes a CPU name for `VAELRUN_ARCH` and both installers.
-///
-/// The four canonical names are `amd64`, `amd32`, `arm64` and `arm32`. Every
-/// listed alias maps to one of them; anything else is kept lowercased rather
-/// than replaced with the host name. `install.sh` and `install.ps1` carry the
-/// same table, so the installer and the script agree on what is supported.
-fn normalize_arch(value: &str) -> String {
-    let lower = value.to_ascii_lowercase();
-    match lower.as_str() {
-        "amd64" | "x86_64" | "x64" => "amd64".to_string(),
-        "amd32" | "x86" | "i386" | "i486" | "i586" | "i686" | "ia32" => "amd32".to_string(),
-        "arm64" | "aarch64" | "arm64ec" => "arm64".to_string(),
-        "arm32" | "arm" | "armv6" | "armv6l" | "armv7" | "armv7l" | "armhf" => "arm32".to_string(),
-        _ => lower,
-    }
-}
-
 /// Child environment for an exec-script runner.
 ///
-/// `VAELRUN_OS` is the normalized name to branch on. An existing `VAELRUN_OS`
-/// is kept exactly; otherwise it comes from `OS` when set, normalized, and from
-/// the host name when neither is. `OS` itself is never rewritten: a system that
-/// set `OS=Windows_NT` keeps it, and `OS` is only added, set to the host name,
-/// when it is absent.
-///
-/// `VAELRUN_ARCH` is the same idea for the CPU: an existing value is replaced
-/// by its normalized form, otherwise it comes from `ARCH`, and from the host
-/// when neither is set. `ARCH` is only added — set to the normalized value —
-/// when it is absent, so a system that set `ARCH=x86_64` keeps that spelling.
+/// Runtime facts (`$VAEL_OS`, `$VAEL_ARCH`, `$VAEL_OS_FAMILY`, `$VAEL_EXE_SUFFIX`,
+/// `$VAEL_PATH_SEP`) are provided immutably by neotales-exec-script 0.1.0 as
+/// script-only builtins, so vrun does not inject platform variables here.
 ///
 /// The `XDG_*` defaults are filled in last, only where the environment has no
 /// non-empty value.
@@ -1371,42 +1313,6 @@ fn script_envs(ctx: &Ctx<'_>) -> Vec<(String, String)> {
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    if ctx.env.get("VAELRUN_OS").is_none() {
-        let os_name = os_family();
-        match ctx.env.get("OS") {
-            // `OS` exists: normalize its value for `VAELRUN_OS` but leave `OS`.
-            Some(value) => envs.push(("VAELRUN_OS".to_string(), normalize_os(value))),
-            // Neither exists: set both to the host name.
-            None => {
-                let host = os_name.to_string();
-                envs.push(("OS".to_string(), host.clone()));
-                envs.push(("VAELRUN_OS".to_string(), host));
-            }
-        }
-    }
-
-    match (ctx.env.get("VAELRUN_ARCH"), ctx.env.get("ARCH")) {
-        // `VAELRUN_ARCH` exists: normalize it in place. `ARCH` is only filled
-        // when absent, and is never normalized, so its spelling survives.
-        (Some(value), _) => {
-            let normalized = normalize_arch(value);
-            place(&mut envs, "VAELRUN_ARCH", normalized.clone());
-            if ctx.env.get("ARCH").is_none() {
-                envs.push(("ARCH".to_string(), normalized));
-            }
-        }
-        // Only `ARCH` exists: derive `VAELRUN_ARCH` and leave `ARCH` alone.
-        (None, Some(value)) => {
-            envs.push(("VAELRUN_ARCH".to_string(), normalize_arch(value)));
-        }
-        // Neither exists: set both from the compile-time host.
-        (None, None) => {
-            let host = normalize_arch(std::env::consts::ARCH);
-            envs.push(("ARCH".to_string(), host.clone()));
-            envs.push(("VAELRUN_ARCH".to_string(), host));
-        }
-    }
-
     apply_xdg_defaults(&mut envs);
     envs
 }
@@ -1414,8 +1320,8 @@ fn script_envs(ctx: &Ctx<'_>) -> Vec<(String, String)> {
 /// Fills the `XDG_*` names a script expects, without replacing a value the
 /// environment already provides.
 ///
-/// The host operating system decides the layout, not `VAELRUN_OS`: a script
-/// that forces a family name still gets the real host's directories. A name
+/// The host operating system decides the layout: a script that overrides a
+/// platform variable still gets the real host's directories. A name
 /// whose inputs are absent is skipped rather than guessed, and no directory is
 /// created.
 fn apply_xdg_defaults(envs: &mut Vec<(String, String)>) {
@@ -1498,11 +1404,6 @@ fn set_default(envs: &mut Vec<(String, String)>, key: &str, value: String) {
     if env_value(envs, key).is_some() {
         return;
     }
-    place(envs, key, value);
-}
-
-/// Replaces the value of an existing `key`, or appends the pair.
-fn place(envs: &mut Vec<(String, String)>, key: &str, value: String) {
     match envs
         .iter_mut()
         .find(|(existing, _)| keys_equal(existing, key))
@@ -1936,98 +1837,26 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        HostOs, OpenerChoice, OpenerFacts, choose_opener, explorer_status, help_text, host_name,
-        invocation_name, is_builtin, normalize_arch, os_family, script_builder,
+        HostOs, OpenerChoice, OpenerFacts, choose_opener, explorer_status, help_text,
+        invocation_name, is_builtin, script_builder,
     };
     use crate::cli::extension_suffix;
     use crate::error::Error;
 
     #[test]
-    fn os_family_is_the_compile_target_with_macos_named_darwin() {
-        assert_eq!(host_name("macos"), "darwin");
-        assert_eq!(host_name(std::env::consts::OS), os_family());
-        assert_eq!(
-            os_family(),
-            if std::env::consts::OS == "macos" {
-                "darwin"
-            } else {
-                std::env::consts::OS
-            }
-        );
-
-        // Every other Rust target string passes through untouched, so this is
-        // not a ladder that collapses unknown targets to `linux`.
-        for target in [
-            "windows",
-            "linux",
-            "freebsd",
-            "netbsd",
-            "openbsd",
-            "dragonfly",
-            "android",
-            "ios",
-            "solaris",
-            "illumos",
-            "aix",
-            "hurd",
-            "haiku",
-            "redox",
-            "fuchsia",
-            "vxworks",
-            "espidf",
-            "horizon",
-            "vita",
-            "emscripten",
-            "wasi",
-            "hermit",
-            "cuda",
-            "none",
-            "plan9",
-        ] {
-            assert_eq!(host_name(target), target, "{target}");
-        }
-    }
-
-    #[test]
-    fn normalize_arch_covers_the_alias_table() {
-        // A private helper with real branching; the CLI tests can only reach
-        // one name at a time, so the whole table is pinned here.
-        for alias in ["amd64", "x86_64", "x64", "AMD64", "X86_64", "X64"] {
-            assert_eq!(normalize_arch(alias), "amd64", "{alias}");
-        }
-        for alias in [
-            "amd32", "x86", "i386", "i486", "i586", "i686", "ia32", "I686",
-        ] {
-            assert_eq!(normalize_arch(alias), "amd32", "{alias}");
-        }
-        for alias in ["arm64", "aarch64", "arm64ec", "AARCH64", "Arm64EC"] {
-            assert_eq!(normalize_arch(alias), "arm64", "{alias}");
-        }
-        for alias in [
-            "arm32", "arm", "armv6", "armv6l", "armv7", "armv7l", "armhf", "ARMV7L",
-        ] {
-            assert_eq!(normalize_arch(alias), "arm32", "{alias}");
-        }
-        // Anything else is kept, lowercased, and not replaced with the host.
-        assert_eq!(normalize_arch("riscv64"), "riscv64");
-        assert_eq!(normalize_arch("RISCV64"), "riscv64");
-        assert_eq!(normalize_arch("loongarch64"), "loongarch64");
-    }
-
-    #[test]
     fn exe_is_not_a_dotnet_command() {
         assert!(!is_builtin(".exe"), ".exe is not a built-in script suffix");
         assert!(
-            script_builder(".exe", "tool.exe", &[]).is_none(),
+            script_builder(".exe", "tool.exe", &[]).unwrap().is_none(),
             ".exe must not build a dotnet command"
         );
         for suffix in [".dll", ".cs", ".csx", ".csproj", ".fsproj", ".vbproj"] {
-            let cmd = script_builder(suffix, "app.cs", &[]).unwrap();
+            let cmd = script_builder(suffix, "app.cs", &[]).unwrap().unwrap();
             let program = cmd.get_program().to_string_lossy().to_ascii_lowercase();
             assert!(program.contains("dotnet"), "{suffix}: {program}");
         }
         for suffix in [".bat", ".cmd"] {
-            let cmd = script_builder(suffix, "build.bat", &[]).unwrap();
+            let cmd = script_builder(suffix, "build.bat", &[]).unwrap().unwrap();
             let program = cmd.get_program().to_string_lossy().to_ascii_lowercase();
             assert!(
                 program.contains("cmd") || program.contains("powershell"),
@@ -2085,7 +1914,9 @@ mod tests {
             extension_suffix(OsStr::new("plot.R")).as_deref(),
             Some(".r")
         );
-        let ps1 = script_builder(".ps1", "app.ps1", &["-c", "Release"]).unwrap();
+        let ps1 = script_builder(".ps1", "app.ps1", &["-c", "Release"])
+            .unwrap()
+            .unwrap();
         let flags: Vec<String> = ps1
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -2098,7 +1929,7 @@ mod tests {
         );
         assert!(!flags.iter().any(|arg| arg == "-NoProfile"), "{flags:?}");
 
-        let cmd = script_builder(".nu", "app.nu", &[]).unwrap();
+        let cmd = script_builder(".nu", "app.nu", &[]).unwrap().unwrap();
         let program = cmd.get_program().to_string_lossy();
         let name = Path::new(program.as_ref())
             .file_name()

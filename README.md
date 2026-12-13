@@ -44,8 +44,8 @@ Trust is on by default. A program may run when it is a full path, a relative pat
 
 ## Scripts
 
-A `.vrun` file is not a shell. `#` comments are skipped, and a first-line `#!` is ignored. `{{ .NAME }}` and `{{ env "NAME" }}` expand from the child environment before the line is parsed. `|` binds tighter than `&&`, `||`, and `;`. A line that ends non-zero stops the file unless `||` on that line handled the failure.
+A `.vrun` file is not a shell. `#` comments are skipped, and a first-line `#!` is ignored. `|` binds tighter than `&&`, `||`, and `;`. A line that ends non-zero stops the file unless `||` on that line handled the failure. Scripts branch on the immutable exec-script runtime facts `$VAEL_OS`, `$VAEL_ARCH`, `$VAEL_OS_FAMILY`, `$VAEL_EXE_SUFFIX`, and `$VAEL_PATH_SEP`; template-shaped text such as `{{ value }}` is literal, not interpolated.
 
 ## Exit codes
 
-`0` means success, including a detach that spawned. A command vrun waits for returns the child status. `2` is usage. `126` is a trust refusal or a file that cannot be executed. `127` means the program was not found. `1` is a config, template, or IO error.
+`0` means success, including a detach that spawned. A command vrun waits for returns the child status. `2` is usage. `126` is a trust refusal or a file that cannot be executed. `127` means the program was not found. `1` is a config or IO error.
