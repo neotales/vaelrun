@@ -99,7 +99,7 @@ pub(crate) fn build_env(
             non_utf8.push((key.clone(), value.clone()));
             continue;
         };
-        put(&mut document, key, value, None);
+        put(&mut document, key, value, None)?;
     }
     for path in dotenv_files {
         let text = fs::read_to_string(path).map_err(|err| Error::io(path, &err))?;
@@ -111,18 +111,18 @@ pub(crate) fn build_env(
                 assignment.key(),
                 assignment.value(),
                 Some(assignment.quote()),
-            );
+            )?;
         }
     }
     for name in unset {
-        remove_key(&mut document, name);
+        remove_key(&mut document, name)?;
         inline_keys.retain(|key| !keys_equal(key, name));
     }
     for (key, value) in inline {
         let Some(value) = value.to_str() else {
             continue;
         };
-        put(&mut document, key, value, None);
+        put(&mut document, key, value, None)?;
         inline_keys.insert(stored_key(&document, key));
     }
 
@@ -153,11 +153,11 @@ pub(crate) fn build_env(
                 assignment.key(),
                 assignment.value(),
                 Some(assignment.quote()),
-            );
+            )?;
         }
     }
 
-    let expanded = expand(&document, &inline_keys);
+    let expanded = expand(&document, &inline_keys)?;
     Ok(EnvMap::from_document(&expanded, non_utf8))
 }
 
@@ -166,7 +166,7 @@ pub(crate) fn build_env(
 /// `expand_with` is documented to treat an unset name as empty. If it returns
 /// an error for that case anyway, the value becomes empty so a missing name
 /// does not fail the run.
-fn expand(source: &Document, inline_keys: &HashSet<String>) -> Document {
+fn expand(source: &Document, inline_keys: &HashSet<String>) -> Result<Document, Error> {
     let mut out = Document::new();
     for key in source.keys() {
         if keys_equal(key, "VAELRUN_DETACHED") {
@@ -179,29 +179,53 @@ fn expand(source: &Document, inline_keys: &HashSet<String>) -> Document {
             value.to_string()
         };
         let quote = quote_of(source, key);
-        let _ = out.add_quoted_variable(key, &next, quote);
+        insert_variable(&mut out, key, &next, quote)?;
     }
-    out
+    Ok(out)
 }
 
 fn expand_inline(value: &str, prior: &Document) -> String {
     neotales_env::expand_with(value, |name| doc_get(prior, name)).unwrap_or_default()
 }
 
-fn put(document: &mut Document, key: &str, value: &str, quote: Option<QuoteStyle>) {
+fn put(
+    document: &mut Document,
+    key: &str,
+    value: &str,
+    quote: Option<QuoteStyle>,
+) -> Result<(), Error> {
     let style = quote.unwrap_or_else(|| write_quote(value));
     if document.keys().any(|existing| keys_equal(existing, key)) {
         let stored = stored_key(document, key);
-        let _ = document.add_quoted_variable(&stored, value, style);
+        insert_variable(document, &stored, value, style)
     } else {
-        let _ = document.add_quoted_variable(key, value, style);
+        insert_variable(document, key, value, style)
     }
 }
 
+/// Insert `key`/`value` under `quote`, falling back to [`QuoteStyle::Double`]
+/// when the value cannot be represented under the requested style (for
+/// example a parent or expanded value starting with `'`, `"`, or `` ` ``, or
+/// containing control characters). `Double` represents any value, so a
+/// remaining failure is a key error and is propagated instead of silently
+/// dropping the variable. The value itself is never included in the error.
+fn insert_variable(
+    document: &mut Document,
+    key: &str,
+    value: &str,
+    quote: QuoteStyle,
+) -> Result<(), Error> {
+    document
+        .add_quoted_variable(key, value, quote)
+        .or_else(|_| document.add_quoted_variable(key, value, QuoteStyle::Double))
+        .map_err(|err| Error::new(1, format!("invalid environment variable `{key}`: {err}")))
+}
+
 fn write_quote(value: &str) -> QuoteStyle {
-    if value.contains([' ', '#', '\n', '\r', '"', '\''])
-        || value.starts_with(char::is_whitespace)
-        || value.ends_with(char::is_whitespace)
+    if value.contains([' ', '#', '\n', '\r', '"', '\'', '`', '\\'])
+        || value.starts_with(['\'', '"', '`'])
+        || value.trim() != value
+        || value.chars().any(|ch| ch < ' ' || ch == '\x7f')
     {
         QuoteStyle::Double
     } else {
@@ -217,14 +241,14 @@ fn quote_of(document: &Document, key: &str) -> QuoteStyle {
         .unwrap_or(QuoteStyle::Unquoted)
 }
 
-fn remove_key(document: &mut Document, name: &str) {
+fn remove_key(document: &mut Document, name: &str) -> Result<(), Error> {
     let stored: Vec<String> = document
         .keys()
         .filter(|key| keys_equal(key, name))
         .map(str::to_string)
         .collect();
     if stored.is_empty() {
-        return;
+        return Ok(());
     }
     let mut rebuilt = Document::new();
     for key in document.keys() {
@@ -232,9 +256,10 @@ fn remove_key(document: &mut Document, name: &str) {
             continue;
         }
         let value = document.get(key).unwrap_or("");
-        let _ = rebuilt.add_quoted_variable(key, value, quote_of(document, key));
+        insert_variable(&mut rebuilt, key, value, quote_of(document, key))?;
     }
     *document = rebuilt;
+    Ok(())
 }
 
 fn stored_key(document: &Document, key: &str) -> String {
@@ -341,5 +366,34 @@ mod tests {
         assert_eq!(env.get("FOO"), Some("${BAR}"));
         assert_eq!(env.get("KEEP"), Some("a $b"));
         assert_eq!(env.get("LIT"), Some("${BAR}"));
+    }
+
+    #[test]
+    fn quoted_and_control_values_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent: Vec<(OsString, OsString)> = [
+            ("SINGLE", "'quoted"),
+            ("DOUBLE", "\"quoted"),
+            ("BACKTICK", "`quoted"),
+            ("TAB", "a\tb"),
+            ("LEAD", "'x"),
+        ]
+        .iter()
+        .map(|(key, value)| (OsString::from(*key), OsString::from(*value)))
+        .collect();
+        let inline = vec![
+            ("INLINE_SINGLE".to_string(), OsString::from("'quoted")),
+            ("INLINE_DOUBLE".to_string(), OsString::from("\"quoted")),
+            ("EXPANDED".to_string(), OsString::from("$LEAD")),
+        ];
+        let env = build_env(&parent, &[], &[], &inline, dir.path(), None).unwrap();
+        assert_eq!(env.get("SINGLE"), Some("'quoted"));
+        assert_eq!(env.get("DOUBLE"), Some("\"quoted"));
+        assert_eq!(env.get("BACKTICK"), Some("`quoted"));
+        assert_eq!(env.get("TAB"), Some("a\tb"));
+        assert_eq!(env.get("INLINE_SINGLE"), Some("'quoted"));
+        assert_eq!(env.get("INLINE_DOUBLE"), Some("\"quoted"));
+        // Expansion can produce a leading quote under an inherited style.
+        assert_eq!(env.get("EXPANDED"), Some("'x"));
     }
 }
