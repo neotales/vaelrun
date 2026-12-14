@@ -626,6 +626,56 @@ fn vrun_script_xdg_sets_data_dirs() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn vrun_script_xdg_bin_home_defaults_to_local_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("xdg-bin.vrun");
+    fs::write(&script, format!("{echo} \"$XDG_BIN_HOME\"\n")).unwrap();
+    let home = dir.path().join("home");
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .env_remove("XDG_BIN_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{}/.local/bin\n", home.display())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vrun_script_xdg_bin_home_keeps_an_existing_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let echo = tool("echo");
+    let script = dir.path().join("xdg-bin.vrun");
+    fs::write(&script, format!("{echo} \"$XDG_BIN_HOME\"\n")).unwrap();
+    let out = Command::new(vrun())
+        .arg(&script)
+        .env_remove("VAELRUN_CONFIG")
+        .env("XDG_BIN_HOME", "/keep-bin")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "/keep-bin\n");
+}
+
 #[test]
 fn sudo_on_a_script_is_resolved_without_prefixing_stages() {
     let dir = tempfile::tempdir().unwrap();

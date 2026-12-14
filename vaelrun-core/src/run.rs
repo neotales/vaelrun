@@ -1333,6 +1333,7 @@ fn apply_xdg_defaults(envs: &mut Vec<(String, String)>) {
                 set_default(envs, "XDG_DATA_HOME", format!("{home}/.local/share"));
                 set_default(envs, "XDG_STATE_HOME", format!("{home}/.local/state"));
                 set_default(envs, "XDG_CACHE_HOME", format!("{home}/.cache"));
+                set_default(envs, "XDG_BIN_HOME", format!("{home}/.local/bin"));
             }
             set_default(envs, "XDG_CONFIG_DIRS", "/etc/xdg".to_string());
             set_default(
@@ -1351,6 +1352,7 @@ fn apply_xdg_defaults(envs: &mut Vec<(String, String)>) {
                 set_default(envs, "XDG_DATA_HOME", support.clone());
                 set_default(envs, "XDG_STATE_HOME", support);
                 set_default(envs, "XDG_CACHE_HOME", format!("{home}/Library/Caches"));
+                set_default(envs, "XDG_BIN_HOME", format!("{home}/.local/bin"));
             }
             let support = "/Library/Application Support".to_string();
             set_default(envs, "XDG_CONFIG_DIRS", support.clone());
@@ -1372,6 +1374,19 @@ fn apply_xdg_defaults(envs: &mut Vec<(String, String)>) {
                 set_default(envs, "XDG_DATA_HOME", value.clone());
                 set_default(envs, "XDG_STATE_HOME", value.clone());
                 set_default(envs, "XDG_CACHE_HOME", value.clone());
+            }
+            if let Some(local_app_data) = env_value(envs, "LOCALAPPDATA") {
+                set_default(
+                    envs,
+                    "XDG_BIN_HOME",
+                    format!("{local_app_data}\\Programs\\bin"),
+                );
+            } else if let Some(home) = &home {
+                set_default(
+                    envs,
+                    "XDG_BIN_HOME",
+                    format!("{home}\\AppData\\Local\\Programs\\bin"),
+                );
             }
             let config_dirs =
                 env_value(envs, "PROGRAMDATA").unwrap_or_else(|| "C:\\ProgramData".to_string());

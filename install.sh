@@ -39,7 +39,13 @@ Environment:
                        Defaults to the newest release published at
                        https://vaelrun.dev/latest.txt.
   VAELRUN_INSTALL_DIR  Directory that receives the binary.
-                       Defaults to $HOME/.vaelrun/bin.
+                       VAELRUN_INSTALL_DIR overrides XDG_BIN_HOME, which
+                       defaults to $HOME/.local/bin on Linux/macOS and
+                       %LOCALAPPDATA%\Programs\bin
+                       ($HOME/AppData/Local/Programs/bin) on Windows.
+  XDG_BIN_HOME         Directory for user-installed binaries. Honored on
+                       Linux, macOS, and Windows Git Bash when
+                       VAELRUN_INSTALL_DIR is unset.
   ARCH                 CPU name to install for. Takes precedence over
                        VAELRUN_ARCH and the machine detection, and is
                        normalized (x86_64 to amd64, aarch64 to arm64, ...).
@@ -63,6 +69,42 @@ normalize_arch() {
         arm32 | arm | armv6 | armv6l | armv7 | armv7l | armhf) printf 'arm32' ;;
         *) printf '%s' "$value" ;;
     esac
+}
+
+# Resolve the install directory. Precedence: VAELRUN_INSTALL_DIR, then
+# XDG_BIN_HOME (honored on Linux, macOS, and Windows Git Bash), then the
+# platform default: %LOCALAPPDATA%\Programs\bin on Windows (converted with
+# cygpath -u when available) or a $HOME-based path, else $HOME/.local/bin.
+resolve_install_dir() {
+    local system is_windows=0 dir
+    if [ -n "${VAELRUN_INSTALL_DIR:-}" ]; then
+        printf '%s' "$VAELRUN_INSTALL_DIR"
+        return 0
+    fi
+    if [ -n "${XDG_BIN_HOME:-}" ]; then
+        printf '%s' "$XDG_BIN_HOME"
+        return 0
+    fi
+    system=$(uname -s 2>/dev/null || printf '')
+    case "$system" in
+        MINGW* | MSYS* | CYGWIN*) is_windows=1 ;;
+    esac
+    case "${TARGET_TRIPLE:-}" in
+        *pc-windows-msvc*) is_windows=1 ;;
+    esac
+    if [ "$is_windows" = 1 ]; then
+        if [ -n "${LOCALAPPDATA:-}" ]; then
+            dir="${LOCALAPPDATA}/Programs/bin"
+            if command -v cygpath >/dev/null 2>&1; then
+                dir=$(cygpath -u "$dir") || return 1
+            fi
+            printf '%s' "$dir"
+        else
+            printf '%s' "${HOME:-}/AppData/Local/Programs/bin"
+        fi
+    else
+        printf '%s' "${HOME:-}/.local/bin"
+    fi
 }
 
 # Map the host to one of the six release triples. An unknown pair is an error.
@@ -378,6 +420,48 @@ self_test() {
         die "self-test: rejected a safe archive entry"
     fi
 
+    # resolve_install_dir precedence: VAELRUN_INSTALL_DIR > XDG_BIN_HOME >
+    # default. Subshells with a fake HOME keep the real directories untouched.
+    local fake_home="$WORK/home"
+    mkdir -p "$fake_home"
+    local got
+    got=$(
+        VAELRUN_INSTALL_DIR="$WORK/override" \
+        XDG_BIN_HOME="$WORK/xdg-bin" \
+        HOME="$fake_home" TARGET_TRIPLE=x86_64-unknown-linux-gnu \
+            resolve_install_dir
+    )
+    [ "$got" = "$WORK/override" ] ||
+        die "self-test: VAELRUN_INSTALL_DIR did not win over XDG_BIN_HOME: $got"
+    got=$(
+        VAELRUN_INSTALL_DIR="" \
+        XDG_BIN_HOME="$WORK/xdg-bin" \
+        HOME="$fake_home" TARGET_TRIPLE=x86_64-unknown-linux-gnu \
+            resolve_install_dir
+    )
+    [ "$got" = "$WORK/xdg-bin" ] ||
+        die "self-test: XDG_BIN_HOME was not honored: $got"
+    # Default: $HOME/.local/bin off Windows; on a Windows host (MINGW/MSYS/
+    # CYGWIN uname, which the TARGET_TRIPLE override above cannot change)
+    # the $HOME/AppData fallback applies when LOCALAPPDATA is unset.
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*)
+            local expected_default="$fake_home/AppData/Local/Programs/bin"
+            ;;
+        *)
+            local expected_default="$fake_home/.local/bin"
+            ;;
+    esac
+    got=$(
+        VAELRUN_INSTALL_DIR="" \
+        XDG_BIN_HOME="" \
+        LOCALAPPDATA="" \
+        HOME="$fake_home" TARGET_TRIPLE=x86_64-unknown-linux-gnu \
+            resolve_install_dir
+    )
+    [ "$got" = "$expected_default" ] ||
+        die "self-test: default install dir is $got, expected $expected_default"
+
     printf 'install.sh self-test passed\n'
 }
 
@@ -405,8 +489,8 @@ main() {
     detect_target
     resolve_version
 
-    dest=${VAELRUN_INSTALL_DIR:-"$HOME/.vaelrun/bin"}
-    [ -n "$dest" ] || die "VAELRUN_INSTALL_DIR is empty"
+    dest=$(resolve_install_dir)
+    [ -n "$dest" ] || die "install directory is empty"
 
     asset=$(asset_name)
     release="https://github.com/neotales/vaelrun/releases/download/v$VERSION"

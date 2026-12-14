@@ -34,8 +34,13 @@ Environment:
                        Defaults to the newest release published at
                        https://vaelrun.dev/latest.txt.
   VAELRUN_INSTALL_DIR  Directory that receives the binary.
-                       Defaults to %USERPROFILE%\.vaelrun\bin on Windows and
-                       $HOME/.vaelrun/bin elsewhere.
+                       VAELRUN_INSTALL_DIR overrides XDG_BIN_HOME, which
+                       defaults to $HOME/.local/bin on Linux/macOS and
+                       %LOCALAPPDATA%\Programs\bin
+                       ($HOME/AppData/Local/Programs/bin) on Windows.
+  XDG_BIN_HOME         Directory for user-installed binaries. Honored on
+                       Windows, Linux, and macOS when VAELRUN_INSTALL_DIR
+                       is unset.
   ARCH                 CPU name to install for. Takes precedence over
                        VAELRUN_ARCH and the machine detection, and is
                        normalized (x86_64 to amd64, aarch64 to arm64, ...).
@@ -52,6 +57,26 @@ function Test-Windows {
         return [bool]$IsWindows
     }
     return ($env:OS -eq 'Windows_NT')
+}
+
+# Resolve the install directory. Precedence: VAELRUN_INSTALL_DIR, then
+# XDG_BIN_HOME (honored on Windows, Linux, and macOS), then the platform
+# default: %LOCALAPPDATA%\Programs\bin on Windows (or a USERPROFILE-based
+# path), else $HOME/.local/bin under PowerShell 7 on Linux/macOS.
+function Get-InstallDir {
+    if ($env:VAELRUN_INSTALL_DIR) {
+        return $env:VAELRUN_INSTALL_DIR
+    }
+    if ($env:XDG_BIN_HOME) {
+        return $env:XDG_BIN_HOME
+    }
+    if (Test-Windows) {
+        if ($env:LOCALAPPDATA) {
+            return (Join-Path $env:LOCALAPPDATA 'Programs\bin')
+        }
+        return (Join-Path $env:USERPROFILE 'AppData\Local\Programs\bin')
+    }
+    return (Join-Path $HOME '.local/bin')
 }
 
 function Get-Platform {
@@ -304,6 +329,9 @@ function Invoke-SelfTest {
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vaelrun-selftest-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
+    $savedInstallDir = $env:VAELRUN_INSTALL_DIR
+    $savedXdgBinHome = $env:XDG_BIN_HOME
+    $savedLocalAppData = $env:LOCALAPPDATA
     try {
         $log = Join-Path $tmp 'unblock.log'
         $script:SelfTestLog = $log
@@ -362,8 +390,48 @@ function Invoke-SelfTest {
             throw 'self-test: accepted an archive entry outside the extract directory'
         }
 
+        # Get-InstallDir precedence: VAELRUN_INSTALL_DIR > XDG_BIN_HOME >
+        # default. It only computes a path, so no real directory is touched.
+        $env:VAELRUN_INSTALL_DIR = Join-Path $tmp 'override'
+        $env:XDG_BIN_HOME = Join-Path $tmp 'xdg-bin'
+        if ((Get-InstallDir) -ne $env:VAELRUN_INSTALL_DIR) {
+            throw 'self-test: VAELRUN_INSTALL_DIR did not win over XDG_BIN_HOME'
+        }
+        Remove-Item -Path 'Env:VAELRUN_INSTALL_DIR' -ErrorAction SilentlyContinue
+        if ((Get-InstallDir) -ne $env:XDG_BIN_HOME) {
+            throw 'self-test: XDG_BIN_HOME was not honored'
+        }
+        Remove-Item -Path 'Env:XDG_BIN_HOME' -ErrorAction SilentlyContinue
+        if (Test-Windows) {
+            if ($savedLocalAppData) {
+                $expectedDefault = Join-Path $savedLocalAppData 'Programs\bin'
+            } else {
+                $expectedDefault = Join-Path $env:USERPROFILE 'AppData\Local\Programs\bin'
+            }
+        } else {
+            $expectedDefault = Join-Path $HOME '.local/bin'
+        }
+        if ((Get-InstallDir) -ne $expectedDefault) {
+            throw "self-test: default install dir is $(Get-InstallDir), expected $expectedDefault"
+        }
+
         Write-Output 'install.ps1 self-test passed'
     } finally {
+        if ($null -eq $savedInstallDir) {
+            Remove-Item -Path 'Env:VAELRUN_INSTALL_DIR' -ErrorAction SilentlyContinue
+        } else {
+            $env:VAELRUN_INSTALL_DIR = $savedInstallDir
+        }
+        if ($null -eq $savedXdgBinHome) {
+            Remove-Item -Path 'Env:XDG_BIN_HOME' -ErrorAction SilentlyContinue
+        } else {
+            $env:XDG_BIN_HOME = $savedXdgBinHome
+        }
+        if ($null -eq $savedLocalAppData) {
+            Remove-Item -Path 'Env:LOCALAPPDATA' -ErrorAction SilentlyContinue
+        } else {
+            $env:LOCALAPPDATA = $savedLocalAppData
+        }
         Remove-Item -LiteralPath $tmp -Recurse -Force
     }
 }
@@ -371,15 +439,9 @@ function Invoke-SelfTest {
 function Invoke-Install {
     $version = Get-Version
 
-    if ($env:VAELRUN_INSTALL_DIR) {
-        $dest = $env:VAELRUN_INSTALL_DIR
-    } elseif (Test-Windows) {
-        $dest = Join-Path $env:USERPROFILE '.vaelrun\bin'
-    } else {
-        $dest = Join-Path $HOME '.vaelrun/bin'
-    }
+    $dest = Get-InstallDir
     if (-not $dest) {
-        throw 'VAELRUN_INSTALL_DIR is empty'
+        throw 'install directory is empty'
     }
 
     $ext = Get-ArchiveExt $script:TargetTriple
