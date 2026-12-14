@@ -12,9 +12,9 @@ publish = false
 [dependencies]
 neotales-dotenv = "=0.1.0"
 neotales-env = "=0.1.0"
-neotales-exec = "=0.1.0"
-neotales-exec-script = "=0.1.0"
-neotales-run-script = "=0.1.0"
+neotales-exec = "=0.1.2"
+neotales-exec-script = "=0.1.2"
+neotales-run-script = "=0.1.2"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
