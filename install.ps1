@@ -176,7 +176,7 @@ function Get-Version {
         return (ConvertTo-Version $env:VAELRUN_VERSION)
     }
     foreach ($url in @(
-            'https://raw.githubusercontent.com/neotales/vaelrun/dev/latest.txt',
+            'https://raw.githubusercontent.com/vaelworks/vaelrun/dev/latest.txt',
             'https://vaelrun.dev/latest.txt'
         )) {
         try {
@@ -446,7 +446,7 @@ function Invoke-Install {
 
     $ext = Get-ArchiveExt $script:TargetTriple
     $asset = "vrun-$version-$($script:TargetTriple).$ext"
-    $release = "https://github.com/neotales/vaelrun/releases/download/v$version"
+    $release = "https://github.com/vaelworks/vaelrun/releases/download/v$version"
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vaelrun-install-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null

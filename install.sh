@@ -199,7 +199,7 @@ resolve_version() {
         return 0
     fi
     for url in \
-        "https://raw.githubusercontent.com/neotales/vaelrun/dev/latest.txt" \
+        "https://raw.githubusercontent.com/vaelworks/vaelrun/dev/latest.txt" \
         "https://vaelrun.dev/latest.txt"; do
         if raw=$(fetch_text "$url" 2>/dev/null); then
             raw=$(printf '%s' "$raw" | tr -d '[:space:]')
@@ -493,7 +493,7 @@ main() {
     [ -n "$dest" ] || die "install directory is empty"
 
     asset=$(asset_name)
-    release="https://github.com/neotales/vaelrun/releases/download/v$VERSION"
+    release="https://github.com/vaelworks/vaelrun/releases/download/v$VERSION"
 
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/vaelrun-install.XXXXXX")
     download_file "$release/$asset" "$WORK/$asset"
